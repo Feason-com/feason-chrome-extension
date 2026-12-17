@@ -6,15 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 it('ships a self-contained extension with every imported module, image, font, and font license', () => {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const extensionDirectory = dirname(fileURLToPath(import.meta.url));
+  const root = resolve(extensionDirectory, '..');
   const scratch = mkdtempSync(join(tmpdir(), 'feason-extension-package-test-'));
   try {
     const archive = join(scratch, 'extension.zip');
     const unpacked = join(scratch, 'unpacked');
-    execFileSync(process.execPath, ['scripts/package-chrome-extension.mts', archive], { cwd: root });
+    execFileSync(process.execPath, ['scripts/package-chrome-extension.mjs', archive], { cwd: root });
     execFileSync('unzip', ['-q', archive, '-d', unpacked]);
     const manifest = JSON.parse(readFileSync(join(unpacked, 'manifest.json'), 'utf8'));
-    const sourceManifest = JSON.parse(readFileSync(join(root, 'extension/manifest.json'), 'utf8'));
+    const sourceManifest = JSON.parse(readFileSync(join(extensionDirectory, 'manifest.json'), 'utf8'));
     expect(manifest.key).toBe(sourceManifest.key);
     expect(manifest.permissions).toEqual(['activeTab', 'contextMenus', 'identity', 'sidePanel', 'storage', 'scripting']);
     expect(manifest.content_scripts).toBeUndefined();

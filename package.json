@@ -1,11 +1,11 @@
 {
   "name": "feason-chrome-extension-source",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "vitest run extension",
-    "extension:package": "node scripts/package-chrome-extension.mts"
+    "extension:package": "node scripts/package-chrome-extension.mjs"
   },
   "devDependencies": {
     "vitest": "^4.1.0",

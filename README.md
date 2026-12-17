@@ -2,6 +2,10 @@
 
 Source for **Feason — Study & Share**, a dependency-free Manifest V3 companion for Scripture lookup, Feasy with citations, a private reading inbox, biblical word study, and thoughtful Gleams beside any page.
 
+## Source of truth
+
+This repository is the source of truth for the Feason Chrome extension. Extension changes land here only. The copy in [Feason-com/feason](https://github.com/Feason-com/feason) (`chrome-extension/` and `scripts/package-chrome-extension.mjs`) is a mirror. Pushing `extension/` or `scripts/package-chrome-extension.mjs` to `main` runs `.github/workflows/sync-feason-extension.yml`, which copies those paths into the mirror and opens or updates a pull request. That workflow authenticates with the `FEASON_SYNC_TOKEN` Actions secret.
+
 ## Privacy boundary
 
 This repository contains only the browser client. It does not contain Feason's server implementation, production credentials, user data, database schema, moderation system, or operational configuration.
@@ -26,10 +30,10 @@ npm test
 Package the self-contained extension with:
 
 ```sh
-npm run extension:package -- /tmp/feason-extension-1.4.0.zip
+npm run extension:package -- /tmp/feason-extension-1.4.1.zip
 ```
 
-Version 1.4 matches the iOS Gleam composer and keeps sign-in, posting, and drafts intact across popup closure. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
+Version history is in `CHANGELOG.md`. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
 
 ## Security
 
@@ -38,5 +42,3 @@ Do not place Feason credentials, reviewer accounts, production responses, or use
 ## Trademark
 
 The source code is MIT licensed. The Feason name and logos identify the official Feason service and are not licensed for confusing or misleading use. See `TRADEMARKS.md`.
-
-Version 1.4 adds explicit page-reference scanning, exact-source highlights, full-library search, address-bar lookup, timestamped YouTube notes, and reviewed Flock study packs. Page scanning is local and runs only after an explicit action; the only new permission is `scripting`, with no new host access.
