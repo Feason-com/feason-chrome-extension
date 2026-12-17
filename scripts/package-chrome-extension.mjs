@@ -1,9 +1,31 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const extensionDirectory = resolve('extension');
+// This script is copied unchanged into Feason-com/feason. There the folder is
+// chrome-extension/; here it is extension/. Prefer extension/ when both exist.
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const extensionDirectory = ['extension', 'chrome-extension']
+  .map((name) => join(repoRoot, name))
+  .find((directory) => existsSync(join(directory, 'manifest.json')));
+
+if (!extensionDirectory) {
+  console.error(
+    'Could not find extension/manifest.json or chrome-extension/manifest.json next to scripts/.'
+  );
+  process.exit(1);
+}
+
 const argumentsList = process.argv.slice(2);
 const reserveId = argumentsList.includes('--reserve-id');
 const outputArgument = argumentsList.find((argument) => !argument.startsWith('--'));

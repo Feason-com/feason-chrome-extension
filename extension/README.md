@@ -92,7 +92,7 @@ upload:
    upload it:
 
    ```sh
-   npm run extension:package -- /tmp/feason-extension-1.4.0.zip
+   npm run extension:package -- /tmp/feason-extension-1.4.1.zip
    ```
 
 Store copy, permission justifications, privacy disclosure, and reviewer steps
