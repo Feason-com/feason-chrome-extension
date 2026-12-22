@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Changes = Record<string, { oldValue?: unknown; newValue?: unknown }>;
@@ -8,7 +9,8 @@ type StorageListener = (changes: Changes, area: string) => void;
 type MessageListener = (message: unknown, sender: { id: string; url: string }, reply: (value: unknown) => void) => boolean;
 const extensionId = 'omkblpgeonilpgkdgieiingkigkhhfhn';
 const extensionUrl = `chrome-extension://${extensionId}/popup.html`;
-const html = readFileSync(resolve('extension/popup.html'), 'utf8');
+const extensionDirectory = dirname(fileURLToPath(import.meta.url));
+const html = readFileSync(join(extensionDirectory, 'popup.html'), 'utf8');
 
 function harness() {
   const listeners = new Set<StorageListener>();
@@ -514,7 +516,7 @@ it('refuses a private mutation if the encrypted credential cannot be verified', 
 
 it('scans references only after an explicit page command and does not upload the page body', async () => {
   const h = harness();
-  h.fetchMock.mockImplementation(async url => String(url).endsWith('/books.json') ? Response.json(JSON.parse(readFileSync('extension/books.json', 'utf8'))) : Response.json({items:[],nextCursor:null}));
+  h.fetchMock.mockImplementation(async url => String(url).endsWith('/books.json') ? Response.json(JSON.parse(readFileSync(join(extensionDirectory, 'books.json'), 'utf8'))) : Response.json({items:[],nextCursor:null}));
   await import('./background.mjs');
   expect(h.chrome.scripting.executeScript).not.toHaveBeenCalled();
   const result = await h.send({type:'feason:page',action:'scan'}) as {ok:boolean;data:{references:{reference:string}[]}};
@@ -554,7 +556,7 @@ it('searches unloaded library records and hands only selected item ids to the re
 });
 it('keeps address-bar suggestions local and performs the accepted lookup in a Feason surface', async () => {
   const h=harness();
-  h.fetchMock.mockImplementation(async ()=>Response.json(JSON.parse(readFileSync('extension/books.json', 'utf8'))));
+  h.fetchMock.mockImplementation(async ()=>Response.json(JSON.parse(readFileSync(join(extensionDirectory, 'books.json'), 'utf8'))));
   await import('./background.mjs');
   const suggest=vi.fn(); h.chrome.omnibox.onInputChanged.addListener.mock.calls[0][0]('<unsafe>',suggest);
   expect(suggest.mock.calls[0][0][0].description).toContain('&lt;unsafe&gt;');

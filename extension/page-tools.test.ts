@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findPageReferences, sourceHref, sourcePageUrl, omniboxDestination, escapeSuggestion, pageSnapshot } from './library.mjs';
-const books = JSON.parse(readFileSync('extension/books.json', 'utf8'));
+const books = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'books.json'), 'utf8'));
 beforeEach(() => { document.body.innerHTML = ''; });
 afterEach(() => { vi.unstubAllGlobals(); });
 

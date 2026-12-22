@@ -1,0 +1,150 @@
+# Copies extension/ and scripts/package-chrome-extension.mjs into
+# Feason-com/feason and opens or updates a pull request.
+#
+# Requires the FEASON_SYNC_TOKEN Actions secret: a fine-grained personal access
+# token or a GitHub App installation token with Contents write and Pull
+# requests write on Feason-com/feason. This workflow does not create that secret.
+# The sync/chrome-extension branch is owned by this workflow and is replaced
+# from the mirror's main when the copied tree changes.
+
+name: Sync extension mirror
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "extension/**"
+      - "scripts/package-chrome-extension.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-feason-extension
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require FEASON_SYNC_TOKEN
+        env:
+          FEASON_SYNC_TOKEN: ${{ secrets.FEASON_SYNC_TOKEN }}
+        run: |
+          if [ -z "$FEASON_SYNC_TOKEN" ]; then
+            echo "::error::FEASON_SYNC_TOKEN is not set. Store a fine-grained PAT or GitHub App token with Contents write and Pull requests write on Feason-com/feason."
+            exit 1
+          fi
+
+      - name: Checkout extension source
+        uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: Checkout Feason mirror
+        uses: actions/checkout@v4
+        with:
+          repository: Feason-com/feason
+          token: ${{ secrets.FEASON_SYNC_TOKEN }}
+          path: mirror
+          ref: main
+
+      - name: Copy extension and open or update the mirror pull request
+        working-directory: mirror
+        env:
+          GH_TOKEN: ${{ secrets.FEASON_SYNC_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_DIR: ${{ github.workspace }}/source
+        run: |
+          set -euo pipefail
+          BRANCH="sync/chrome-extension"
+          REPO="Feason-com/feason"
+
+          git config user.name "feason-extension-sync"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          rm -rf chrome-extension
+          mkdir -p chrome-extension scripts
+          cp -a "${SOURCE_DIR}/extension/." chrome-extension/
+          cp -a "${SOURCE_DIR}/scripts/package-chrome-extension.mjs" scripts/package-chrome-extension.mjs
+
+          if [ "$(git branch --show-current)" != "main" ]; then
+            echo "Refusing to prepare the sync from $(git branch --show-current)."
+            exit 1
+          fi
+
+          git add -A -- chrome-extension scripts/package-chrome-extension.mjs
+          VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('chrome-extension/manifest.json','utf8')).version")"
+          TITLE="Sync Chrome extension ${VERSION}"
+          BODY_FILE="$(mktemp)"
+          cat > "$BODY_FILE" <<EOF
+          Automated sync of the Chrome extension from Feason-com/feason-chrome-extension.
+
+          - Source commit: ${SOURCE_SHA}
+          - Manifest version: ${VERSION}
+          - extension/ copied to chrome-extension/
+          - scripts/package-chrome-extension.mjs copied to the same path
+
+          Feason-com/feason-chrome-extension is the source of truth. Edit the extension there. This pull request only updates the mirror.
+          EOF
+
+          pr_number() {
+            local number
+            number="$(gh pr list --repo "$REPO" --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+            if [ "$number" = "null" ]; then
+              number=""
+            fi
+            printf '%s' "$number"
+          }
+
+          publish_pr() {
+            PR_NUMBER="$(pr_number)"
+            if [ -z "$PR_NUMBER" ]; then
+              gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "$TITLE" --body-file "$BODY_FILE"
+            else
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --title "$TITLE" --body-file "$BODY_FILE"
+            fi
+          }
+
+          if git diff --cached --quiet; then
+            echo "Feason main already matches the extension source."
+            PR_NUMBER="$(pr_number)"
+            if [ -n "$PR_NUMBER" ]; then
+              gh pr close "$PR_NUMBER" --repo "$REPO" --comment "Closing because main already matches Feason-com/feason-chrome-extension@${SOURCE_SHA}."
+            fi
+            exit 0
+          fi
+
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch --depth=1 origin "${BRANCH}:refs/remotes/origin/${BRANCH}"
+            if git diff --cached --quiet "origin/${BRANCH}" -- chrome-extension scripts/package-chrome-extension.mjs; then
+              echo "The sync branch already has this tree."
+              publish_pr
+              exit 0
+            fi
+          fi
+
+          git checkout -B "$BRANCH"
+          if [ "$(git branch --show-current)" != "$BRANCH" ]; then
+            echo "Refusing to commit on $(git branch --show-current)."
+            exit 1
+          fi
+          MSG_FILE="$(mktemp)"
+          cat > "$MSG_FILE" <<EOF
+          Sync Chrome extension ${VERSION} from feason-chrome-extension
+
+          Source: Feason-com/feason-chrome-extension@${SOURCE_SHA}
+          EOF
+          git commit -F "$MSG_FILE"
+
+          if git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}" >/dev/null; then
+            EXPECTED="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+            git push --force-with-lease="${BRANCH}:${EXPECTED}" origin "HEAD:${BRANCH}"
+          else
+            git push -u origin "HEAD:${BRANCH}"
+          fi
+
+          publish_pr
