@@ -33,7 +33,7 @@ Package the self-contained extension with:
 npm run extension:package -- /tmp/feason-extension-1.4.1.zip
 ```
 
-Version history is in `CHANGELOG.md`. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
+Pushing a version tag submits a release to the Chrome Web Store; see `docs/chrome-web-store-release.md`. Version history is in `CHANGELOG.md`. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
 
 ## Security
 
