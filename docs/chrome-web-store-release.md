@@ -1,25 +1,19 @@
 # Releasing to the Chrome Web Store
 
-Pushing a version tag uploads that commit's package and submits it for review. Google still reviews every release, and Chrome updates installed copies after approval.
+Only an explicit workflow dispatch on protected `main` can submit a release. A version tag is optional bookkeeping; it does not authorize Google access or trigger a release. Google still reviews every submission, and Chrome updates installed copies after approval.
 
 ## Release
 
-1. Merge the version bump (`extension/manifest.json`, `package.json`, `CHANGELOG.md`) into `main`.
-2. Tag that commit and push the tag:
+1. Merge the version bump (`extension/manifest.json`, `package.json`, `CHANGELOG.md`) into protected `main`, after its required checks.
+2. Open **Release to Chrome Web Store** in Actions and run it on `main` with `operation=submit`, the exact manifest `version`, and the full reviewed `source_sha` that matches the dispatch commit. Or set `REVIEWED_MAIN_SHA` to the exact confirmed commit and use the equivalent command:
 
    ```sh
-   git tag v1.4.2 <commit> && git push origin v1.4.2
+   gh workflow run release-chrome-web-store.yml --ref main -f operation=submit -f version=1.4.2 -f source_sha="$REVIEWED_MAIN_SHA"
    ```
 
-`.github/workflows/release-chrome-web-store.yml` then runs the tests, packages the extension, uploads it, and submits it. It stops without submitting when:
+The workflow stops without requesting publisher access or submitting when the ref is not `main`, the exact version/commit does not match, or a test fails. It leaves pending/staged releases alone, rejects non-newer releases, and stops on store warnings or upload errors. Status is the default operation and does not upload or submit.
 
-- the tag does not match the manifest version, or the commit is not on `main`
-- a test fails
-- another release is in review or approved and waiting to be published (it never cancels one)
-- the version is not newer than the published one
-- the store reports a warning or an upload error
-
-To read the current store status, run **Release to Chrome Web Store** by hand from the Actions tab. A manual run never uploads or submits.
+The environment and Google provider both restrict access to protected main. Merely naming a tag or running an altered workflow from an unreviewed branch must not permit acquiring the publisher credential. Keep the default branch protected, including for automated actors. Do not weaken branch protection, add tag grants, or share long-lived keys.
 
 Listing copy, screenshots, privacy answers, and new permission justifications are still edited in the developer dashboard. If a release needs any of those, update them there first.
 
@@ -50,7 +44,7 @@ gcloud iam workload-identity-pools providers create-oidc feason-chrome-extension
   --location=global --workload-identity-pool=github \
   --issuer-uri="https://token.actions.githubusercontent.com" \
   --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id" \
-  --attribute-condition="assertion.repository_owner_id == '$OWNER_ID' && assertion.repository_id == '$REPO_ID' && assertion.environment == 'chrome-web-store' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v'))"
+  --attribute-condition="assertion.repository_owner_id == '$OWNER_ID' && assertion.repository_id == '$REPO_ID' && assertion.environment == 'chrome-web-store' && assertion.ref == 'refs/heads/main' && assertion.event_name == 'workflow_dispatch' && assertion.workflow_ref == 'Feason-com/feason-chrome-extension/.github/workflows/release-chrome-web-store.yml@refs/heads/main'"
 
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
 gcloud iam service-accounts add-iam-policy-binding "$ACCOUNT" \
@@ -78,11 +72,11 @@ In this repository, open **Settings > Secrets and variables > Actions > Variable
 - `GCP_SERVICE_ACCOUNT`
 - `GCP_WORKLOAD_IDENTITY_PROVIDER`
 
-Then open **Settings > Environments** and create `chrome-web-store`. Under **Deployment branches and tags**, allow only the branch `main` and tags matching `v*`. Adding yourself as a required reviewer is optional; every release then waits for your approval in GitHub.
+Then open **Settings > Environments** and create `chrome-web-store`. Under **Deployment branches and tags**, allow only the branch `main`, with no tag rules. Adding yourself as a required reviewer is optional; every release then waits for your approval in GitHub.
 
 ### 4. Check it
 
-Run **Release to Chrome Web Store** by hand from the Actions tab. It should print the published version.
+Run **Release to Chrome Web Store** on `main` with `operation=status`. It should print the published version. Confirm the existing provider attribute condition matches the exact main-only workflow above; never reuse a provider with a wildcard tag condition.
 
 ## Turning it off
 
