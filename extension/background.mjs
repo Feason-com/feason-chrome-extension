@@ -1,12 +1,12 @@
 import { FEASON_ORIGIN, contextSource, draftFromContext, errorMessage, gleamPayload, studyQuestion, feasyEventLines, imageData } from './shared.mjs';
 import { createOfflineLibrary, libraryPayload, pageSnapshot, findPageReferences, sourcePageUrl, omniboxDestination, escapeSuggestion } from './library.mjs';
 import { authTokenFromCallback, extensionIdFromRedirect } from './auth.mjs';
+import { notePayload, fromLibrary, fromScripture, fromLecture, youtubeId, classifySeek, parseReference, mappingPoint, sortNotes } from './notes.mjs';
+import { pagePen } from './pen.mjs';
 
-const MENU_IDS = {
-  page: 'feason-post-page',
-  link: 'feason-post-link',
-  selection: 'feason-post-selection',
-};
+const APP_PAGE = 'app.html';
+const PANEL_PAGE = 'app.html?surface=sidepanel';
+const TAB_PAGE = 'app.html?surface=tab';
 
 let signingIn;
 let posting;
@@ -35,7 +35,7 @@ async function api(path, options = {}, publicRead = false) {
   if (!response.ok) {
     if (response.status === 401) await expireCredential(token);
     const payload = await response.json().catch(() => null);
-    throw Object.assign(new Error(errorMessage(response.status, payload)), { status: response.status });
+    throw Object.assign(new Error(errorMessage(response.status, payload)), { status: response.status, code: payload?.code, payload });
   }
   return response;
 }
@@ -76,7 +76,7 @@ async function expireCredential(token) {
   if (!current.feasonDraftOwner) await chrome.storage.local.set({ feasonDraftOwner: 'unverified-previous-account' });
   await chrome.storage.local.remove('feasonAuthToken');
 }
-const privateSessionKeys = ['gleamDraft', 'pendingGleamDraft', 'feasonPostState', 'feasonAuthState', 'feasonChatState', 'feasonSelection', 'companionDraft', 'libraryDraft', 'studyExport'];
+const privateSessionKeys = ['gleamDraft', 'pendingGleamDraft', 'feasonPostState', 'feasonAuthState', 'feasonChatState', 'feasonSelection', 'companionDraft', 'libraryDraft', 'studyExport', 'noteDraft', 'feasonSeek'];
 
 async function jsonApi(path, options = {}, publicRead = false) {
   return (await api(path, options, publicRead)).json();
@@ -111,8 +111,9 @@ async function askFeasy(message) {
   const state = { status: 'pending', query, text: '', passages: [], threadId: '', verification: null };
   await chrome.storage.session.set({ feasonChatState: state });
   try {
+    const { feasonAuthToken, feasyPermission } = await chrome.storage.local.get(['feasonAuthToken', 'feasyPermission']);
     const response = await api('/api/razon/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.any([chatController.signal, AbortSignal.timeout(180_000)]),
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Feason-Account': await accountOwner(feasonAuthToken), ...(typeof feasyPermission === 'string' ? { 'x-feasy-permission': feasyPermission } : {}) }, signal: AbortSignal.any([chatController.signal, AbortSignal.timeout(180_000)]),
       body: JSON.stringify({ query, ...(typeof message.threadId === 'string' && message.threadId ? { thread_id: message.threadId } : {}) }),
     });
     if (!response.body) throw new Error('Feasy did not return an answer.');
@@ -141,7 +142,9 @@ async function askFeasy(message) {
     await chrome.storage.session.set({ feasonChatState: state });
     return { ok: true };
   } catch (error) {
-    if (generation === authGeneration) await chrome.storage.session.set({ feasonChatState: { ...state, status: 'error', error: error.message || 'Feasy is unavailable. Try again.' } });
+    const consent = error.code === 'FEASY_PROVIDER_PERMISSION_REQUIRED' && typeof error.payload?.version === 'string'
+      ? { needsPermission: true, version: error.payload.version.slice(0, 80), disclosure: String(error.payload.disclosure || '').slice(0, 2000) } : {};
+    if (generation === authGeneration) await chrome.storage.session.set({ feasonChatState: { ...state, status: 'error', error: error.message || 'Feasy is unavailable. Try again.', ...consent } });
     return { ok: false, error: error.message || 'Feasy is unavailable. Try again.' };
   } finally { chatController = undefined; }
 }
@@ -153,10 +156,10 @@ async function openComposer() {
     // openPopup is generally available from Chrome 127. Older supported
     // versions, or a window with no toolbar, use the same UI in a small window.
     await chrome.windows.create({
-      url: chrome.runtime.getURL('popup.html'),
+      url: chrome.runtime.getURL(APP_PAGE),
       type: 'popup',
-      width: 420,
-      height: 650,
+      width: 408,
+      height: 640,
     });
   }
 }
@@ -285,10 +288,196 @@ async function pageCommand(action) {
   return page;
 }
 
+// A page selection handed over by the pen. Only bounded text travels.
+function penRoute(message, tab) {
+  const page = { url: safeTabUrl(tab), title: String(tab.title || '').slice(0, 200), nonce: Date.now() };
+  const quote = String(message.quote || '').slice(0, 4000);
+  const locator = message.locator?.exact === quote ? { exact: quote, prefix: String(message.locator.prefix || '').slice(0, 64), suffix: String(message.locator.suffix || '').slice(0, 64) } : undefined;
+  if (message.action === 'note') return { ...page, view: 'write', quote, locator, ...(Number.isInteger(message.mediaSeconds) ? { mediaSeconds: message.mediaSeconds } : {}) };
+  if (message.action === 'verse') return { ...page, view: 'write', reference: String(message.reference || '').slice(0, 120), prefer: 'verse' };
+  if (message.action === 'ask') return { ...page, view: 'seek', ask: true, text: quote };
+  if (message.action === 'lookup') return { ...page, view: 'seek', query: String(message.reference || quote).slice(0, 200) };
+  if (message.action === 'memorize') return { ...page, view: 'seek', query: String(message.reference || '').slice(0, 120), memorize: true };
+  if (message.action === 'gleam') return { ...page, view: 'gleam', quote };
+  return null;
+}
+function safeTabUrl(tab) { return sourcePageUrl(tab?.url || ''); }
+
+// What the page offers a note: its title, the selection, a video moment, and
+// the references found on the device. The page body never leaves the browser.
+async function pageContext(withPen) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const context = { url: safeTabUrl(tab), title: String(tab?.title || '').slice(0, 200), quote: '', locator: null, mediaSeconds: null, references: [], themes: [], readable: false };
+  if (!context.url) return context;
+  try {
+    const page = await activePage('capture', [], tab);
+    context.quote = page.locator?.exact || ''; context.locator = page.locator; context.mediaSeconds = page.mediaSeconds; context.readable = true;
+    const scan = await activePage('scan', [], tab);
+    const { noticed } = await import('./notes.mjs');
+    Object.assign(context, noticed(scan.text, await localBooks()));
+    if (withPen) await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: pagePen, args: [context.references.slice(0, 30)] }).catch(() => {});
+  } catch { /* Chrome grants page access only after Feason is chosen on that page. */ }
+  return context;
+}
+
+async function pagedInbox(params, limit = 150) {
+  const generation = authGeneration, items = [];
+  let cursor = null;
+  do {
+    const query = new URLSearchParams(params); if (cursor) query.set('cursor', cursor);
+    const page = await jsonApi(`/api/reading-inbox?${query}`);
+    if (generation !== authGeneration) throw new Error('Your account changed. Reopen Feason to continue.');
+    items.push(...page.items); cursor = page.nextCursor;
+  } while (cursor && items.length < limit);
+  return items;
+}
+const settled = async (task, fallback) => { try { return await task; } catch (error) { if (error.status === 401) throw error; return fallback; } };
+
+async function notebook() {
+  const books = await localBooks();
+  const [library, scripture, lectures, daily, summary] = await Promise.all([
+    settled(pagedInbox({ kind: 'all' }), null),
+    settled(jsonApi('/api/scripture/notes?all=1'), null),
+    settled(jsonApi('/api/lecture-notes'), null),
+    settled(today(), {}),
+    settled(jsonApi('/api/memorize?scope=due'), []),
+  ]);
+  const lectureNotes = (lectures?.lectures || []).filter(lecture => lecture.latest).map(lecture => fromLecture({ ...lecture.latest, videoId: lecture.videoId, videoTitle: lecture.videoTitle }));
+  return {
+    notes: sortNotes([...(library || []).filter(item => item.kind !== 'collection').map(fromLibrary), ...(scripture || []).map(row => fromScripture(row, books)), ...lectureNotes]),
+    unavailable: [library ? '' : 'Reading Library', scripture ? '' : 'Scripture notes', lectures ? '' : 'Lecture'].filter(Boolean),
+    today: daily, due: Array.isArray(summary) ? summary.slice(0, 20) : [],
+  };
+}
+
+async function notesHere(url) {
+  const source = sourcePageUrl(url), video = youtubeId(source), books = await localBooks();
+  if (!source) return { notes: [], video: '' };
+  const [library, lecture] = await Promise.all([
+    settled(pagedInbox({ kind: 'page', source }, 100), []),
+    video ? settled(jsonApi(`/api/lecture-notes?video=${video}`), { notes: [] }) : { notes: [] },
+  ]);
+  void books;
+  return { notes: [...library.map(fromLibrary), ...(lecture.notes || []).map(fromLecture)], video };
+}
+
+const post = (path, body, method = 'POST') => jsonApi(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+// Writes a note into the notebook its anchor chose. If Feason does not yet
+// accept Scripture notes from the extension, the note is kept in the Reading
+// Library with its reference instead, and the member is told so.
+async function saveNote(draft) {
+  const books = await localBooks();
+  const request = notePayload(draft, books);
+  if (request.home === 'scripture') {
+    try { await post(request.path, request.body); return { home: 'scripture', reference: draft.context.reference }; }
+    catch (error) {
+      if (error.status !== 403 || !sourcePageUrl(draft.context?.url)) throw error.status === 403 ? new Error('Feason does not accept Scripture notes from the extension yet. Choose Reading Library or Journal.') : error;
+      const fallback = notePayload({ ...draft, home: 'library', anchor: draft.context.quote ? 'passage' : 'page' }, books);
+      const saved = await post(fallback.path, fallback.body);
+      return { home: 'library', id: saved.item?.id, fallbackFrom: 'scripture' };
+    }
+  }
+  if (request.home === 'lecture') {
+    const saved = await post(request.path, request.body);
+    // A note that names a verse also sits beside that verse.
+    const verse = draft.alsoVerse && parseReference(draft.alsoVerse, books);
+    let beside = false;
+    if (verse?.verse) beside = await post('/api/scripture/notes/append', { book: verse.book, chapter: verse.chapter, verse: verse.verse, content: request.body.text, label: 'From a talk' }).then(() => true, () => false);
+    return { home: 'lecture', id: saved.notes?.[0]?.id, beside };
+  }
+  const saved = await post(request.path, request.body);
+  if (draft.memorize && draft.context?.reference) await memorize(draft.context.reference).catch(() => {});
+  return { home: 'library', id: saved.item?.id };
+}
+
+async function memorize(reference) {
+  const data = await passage(reference), books = await localBooks();
+  const book = books.find(candidate => candidate.number === data.anchor.book);
+  if (!book) throw new Error('Unknown passage.');
+  return post('/api/memorize', { ref_book_slug: book.slug, ref_chapter: data.anchor.chapter, ref_verse_start: data.verses[0].verse, ref_verse_end: data.verses.at(-1).verse, text: data.verses.map(v => v.text).join(' ').slice(0, 8000), translation: 'WEB' });
+}
+
+async function addLine(note, line) {
+  const text = line.trim();
+  if (!text) throw new Error('Write a line first.');
+  if (note.home === 'library' && /^[a-f0-9-]{36}$/i.test(note.sourceId || '')) {
+    const { items } = await jsonApi(`/api/reading-inbox?kind=all&id=${note.sourceId}`);
+    const item = items?.find(candidate => candidate.id === note.sourceId);
+    if (!item) throw new Error('That note is no longer in your library.');
+    const stamp = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const saved = await post('/api/reading-inbox', libraryPayload({ ...item, note: `${item.note ? `${item.note}\n\n— ${stamp}\n` : ''}${text}`.slice(0, 12000) }), 'PATCH');
+    return { item: saved.item };
+  }
+  if (note.home === 'scripture' && note.raw) return post('/api/scripture/notes/append', { book: note.raw.book, chapter: note.raw.chapter, verse: note.raw.verse, content: text.slice(0, 8000), label: 'A line added' });
+  if (note.home === 'lecture' && /^[a-f0-9-]{36}$/i.test(note.sourceId || '')) return post(`/api/lecture-notes/${note.sourceId}`, { text: `${note.text}\n\n${text}`.slice(0, 5000) }, 'PATCH');
+  throw new Error('This note cannot take another line here.');
+}
+
+async function seek(query) {
+  const books = await localBooks(), found = classifySeek(query, books);
+  if (!found.text) return { ...found, notes: [] };
+  const q = encodeURIComponent(found.text);
+  const [verses, word, library, scripture, lecture] = await Promise.all([
+    found.reference ? settled(passage(found.reference), null) : null,
+    found.word ? settled(jsonApi(`/api/extension/lexicon?term=${encodeURIComponent(found.word.slice(0, 100))}`), null) : null,
+    settled(jsonApi(`/api/reading-inbox?kind=all&q=${q}`), { items: [] }),
+    settled(jsonApi(`/api/scripture/notes?q=${q}`), []),
+    settled(jsonApi(`/api/lecture-notes?q=${encodeURIComponent(found.text.slice(0, 120))}`), { notes: [] }),
+  ]);
+  const entry = word?.entry || (word?.matches?.length === 1 ? word.matches[0] : null);
+  return {
+    ...found, passage: verses, word: entry ? { lemma: entry.lemma, transliteration: entry.transliteration, strongs: entry.strongs, gloss: entry.shortGloss } : null,
+    notes: sortNotes([...(library.items || []).filter(item => item.kind !== 'collection').map(fromLibrary), ...(Array.isArray(scripture) ? scripture : []).map(row => fromScripture(row, books)), ...(lecture.notes || []).map(fromLecture)]),
+  };
+}
+
+async function saveJournal(entry) {
+  const fields = ['encrypted_title', 'encrypted_body', 'salt'];
+  if (!entry || fields.some(field => typeof entry[field] !== 'string' || !/^[A-Za-z0-9+/=.]+$/.test(entry[field]))) throw new Error('This entry was not sealed. Unlock your journal and try again.');
+  const saved = await post('/api/journal', { encrypted_title: entry.encrypted_title, encrypted_body: entry.encrypted_body, iv: '', salt: entry.salt });
+  return { id: saved.id };
+}
+
+// Inner Mappings live only in feason.com's encrypted browser vault, which the
+// extension cannot open. Points wait here, on this device, until they are
+// placed by hand on the mapping.
+async function queueMappingPoint(draft) {
+  const point = mappingPoint(draft);
+  const { feasonMappingQueue = [] } = await chrome.storage.local.get('feasonMappingQueue');
+  const queue = [...feasonMappingQueue, point].slice(-50);
+  await chrome.storage.local.set({ feasonMappingQueue: queue });
+  return { point, waiting: queue.length };
+}
+
+async function seekVideo(seconds) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!Number.isInteger(tab?.id) || !youtubeId(tab.url)) throw new Error('Open the talk to return to that moment.');
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (time) => { const video = document.querySelector('video'); if (video) video.currentTime = time; }, args: [Math.max(0, Math.min(86400, seconds))] });
+  return true;
+}
+
+async function pauseVideo() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!Number.isInteger(tab?.id) || !youtubeId(tab.url)) return null;
+  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => { const video = document.querySelector('video'); if (!video) return null; video.pause(); return Math.floor(video.currentTime); } });
+  return Number.isInteger(result?.result) ? result.result : null;
+}
+
 // Restrict commands to our own composer. No content script or external page
 // can ask the worker to sign in, sign out, or publish.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || ![chrome.runtime.getURL('popup.html'), chrome.runtime.getURL('popup.html?surface=sidepanel')].includes(sender.url)) return false;
+  if (sender.id !== chrome.runtime.id) return false;
+  // The page pen can only hand a selection to Feason's own surface. It cannot
+  // read the account, save, sign in, or post.
+  if (sender.tab && message?.type === 'feason:pen') {
+    const route = penRoute(message, sender.tab);
+    if (!route) return false;
+    const opening = chrome.sidePanel?.open({ windowId: sender.tab.windowId }).catch(() => openComposer()) || openComposer();
+    Promise.all([chrome.storage.session.set({ feasonSelection: route }), opening]).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+  if (![APP_PAGE, PANEL_PAGE, TAB_PAGE].map(page => chrome.runtime.getURL(page)).includes(sender.url)) return false;
   let task;
   if (message?.type === 'feason:status') {
     task = Promise.resolve({ signingIn: Boolean(signingIn), posting: Boolean(posting), chatting: Boolean(chatting) });
@@ -331,6 +520,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     task = offline.remove(message.key).then(data => ({ ok: true, data }));
   } else if (message?.type === 'feason:inbox-delete') {
     task = jsonApi('/api/reading-inbox', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: message.id }) }).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:notebook') {
+    task = notebook().then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:here') {
+    task = notesHere(String(message.url || '').slice(0, 2048)).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:context') {
+    task = pageContext(message.pen !== false).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:note-save') {
+    task = saveNote(message.draft || {}).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:note-line') {
+    task = addLine(message.note || {}, String(message.line || '')).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:seek') {
+    task = seek(String(message.query || '').slice(0, 200)).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:journal-key') {
+    task = jsonApi('/api/journal/key').then(data => ({ ok: true, data: { hasPassphrase: Boolean(data.hasPassphrase), hasPassword: Boolean(data.hasPassword) } }));
+  } else if (message?.type === 'feason:journal-verify') {
+    task = jsonApi('/api/journal/key', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passphrase: String(message.secret || '') }) }).then(data => ({ ok: true, data: { valid: data.valid === true } }));
+  } else if (message?.type === 'feason:journal-save') {
+    task = saveJournal(message.entry).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:mapping-queue') {
+    task = queueMappingPoint(message.draft || {}).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:feasy-agree' && typeof message.version === 'string') {
+    task = chrome.storage.local.set({ feasyPermission: message.version.slice(0, 80) }).then(() => ({ ok: true }));
+  } else if (message?.type === 'feason:seek-video' && Number.isInteger(message.seconds)) {
+    task = seekVideo(message.seconds).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:journal-list') {
+    task = jsonApi('/api/journal').then(data => ({ ok: true, data: (Array.isArray(data) ? data : []).slice(0, 100) }));
+  } else if (message?.type === 'feason:video-pause') {
+    task = pauseVideo().then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:open-panel') {
+    task = chrome.windows.getCurrent().then(window => chrome.sidePanel.open({ windowId: window.id })).then(() => ({ ok: true }));
   } else if (message?.type === 'feason:sign-in') {
     signingIn ??= signIn().finally(() => { signingIn = undefined; });
     task = signingIn;
@@ -342,7 +561,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       authGeneration++;
       chatController?.abort();
       await chrome.storage.local.remove(['feasonAuthToken', 'feasonDraftOwner']);
-      await chrome.storage.session.remove(['gleamDraft', 'pendingGleamDraft', 'feasonPostState', 'feasonAuthState', 'feasonChatState', 'feasonSelection', 'companionDraft', 'libraryDraft', 'studyExport']);
+      await chrome.storage.session.remove(privateSessionKeys);
+      await chrome.storage.local.remove(['feasonMappingQueue', 'feasonPonder', 'feasyPermission']);
       await chrome.storage.local.remove('feasonPlayback');
       return { ok: true };
     })();
@@ -353,83 +573,69 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+// One Feason menu, four items. Nothing is saved, asked, or posted from the
+// menu itself: each item opens Feason with the selection ready.
+const MENUS = [
+  ['feason-note', 'Note this', ['page', 'selection', 'link', 'video']],
+  ['feason-ask', 'Ask Feasy about this', ['selection']],
+  ['feason-lookup', 'Look up “%s”', ['selection']],
+  ['feason-gleam', 'Share as a Gleam…', ['page', 'selection', 'link']],
+];
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: MENU_IDS.page,
-      title: 'Post this page as a Gleam',
-      contexts: ['page'],
-    });
-    chrome.contextMenus.create({
-      id: MENU_IDS.link,
-      title: 'Post this link as a Gleam',
-      contexts: ['link'],
-    });
-    chrome.contextMenus.create({
-      id: MENU_IDS.selection,
-      title: 'Post “%s” as a Gleam',
-      contexts: ['selection'],
-    });
-    for (const [id, title, contexts] of [
-      ['feason-ask', 'Ask Feasy about this…', ['selection']],
-      ['feason-verse', 'Look up this Bible reference…', ['selection']],
-      ['feason-word', 'Look up this biblical word…', ['selection']],
-      ['feason-inbox', 'Keep in your private reading inbox…', ['page', 'link', 'selection']],
-      ['feason-page', 'Find Scripture on this page…', ['page']],
-      ['feason-highlight', 'Keep this highlight privately…', ['selection']],
-      ['feason-video', 'Keep this video moment…', ['video']],
-    ]) chrome.contextMenus.create({ id, title, contexts });
+    for (const [id, title, contexts] of MENUS) chrome.contextMenus.create({ id, title, contexts });
   });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const tool = { 'feason-ask': 'feasy', 'feason-verse': 'study', 'feason-word': 'lexicon', 'feason-inbox': 'inbox', 'feason-highlight': 'inbox', 'feason-video': 'inbox', 'feason-page': 'page' }[String(info.menuItemId)];
-  if (tool) {
-    const context = contextSource(info, tab || {});
-    const selection = { tool, text: String(info.selectionText || '').slice(0, 4000), url: context.sourceUrl, title: context.sourceTitle, nonce: Date.now() };
-    // sidePanel.open must run in the context-menu gesture, before an await.
-    const opening = chrome.sidePanel?.open({ windowId: tab?.windowId }).catch(() => openComposer()) || openComposer();
-    if (['feason-highlight', 'feason-video'].includes(String(info.menuItemId))) {
-      try {
-        const page = await activePage('capture', [], tab);
-        selection.locator = page.locator;
-        selection.mediaSeconds = info.menuItemId === 'feason-video' ? page.mediaSeconds : null;
-        selection.text = page.locator?.exact || selection.text;
-      } catch { /* The selected text and source link still open as an unsaved draft. */ }
-    }
-    await Promise.all([chrome.storage.session.set({ feasonSelection: selection }), opening]);
-    return;
+  const id = String(info.menuItemId);
+  if (!MENUS.some(menu => menu[0] === id)) return;
+  // sidePanel.open must run in the context-menu gesture, before an await.
+  const opening = chrome.sidePanel?.open({ windowId: tab?.windowId }).catch(() => openComposer()) || openComposer();
+  const context = contextSource(info, tab || {});
+  const text = String(info.selectionText || '').slice(0, 4000);
+  let route;
+  if (id === 'feason-gleam') {
+    await chrome.storage.session.set({ pendingGleamDraft: draftFromContext(info, tab || {}) });
+    route = { view: 'gleam' };
+  } else if (id === 'feason-ask') {
+    route = { view: 'seek', ask: true, text, url: context.sourceUrl, title: context.sourceTitle };
+  } else if (id === 'feason-lookup') {
+    route = { view: 'seek', query: text.slice(0, 200) };
+  } else {
+    route = { view: 'write', quote: text, url: context.sourceUrl, title: context.sourceTitle };
+    try {
+      const page = await activePage('capture', [], tab);
+      if (page.locator?.exact) { route.locator = page.locator; route.quote = page.locator.exact; }
+      if (Number.isInteger(page.mediaSeconds)) route.mediaSeconds = page.mediaSeconds;
+    } catch { /* The selected text and source link still open as an unsaved note. */ }
   }
-  if (!Object.values(MENU_IDS).includes(String(info.menuItemId))) return;
-
-  await chrome.storage.session.set({
-    pendingGleamDraft: draftFromContext(info, tab || {}),
-  });
-
-  await openComposer();
+  await Promise.all([chrome.storage.session.set({ feasonSelection: { ...route, nonce: Date.now() } }), opening]);
 });
 
-
-chrome.omnibox?.setDefaultSuggestion({ description: 'Study a passage, <match>word</match> term, or <match>find</match> your library' });
-chrome.omnibox?.onInputChanged.addListener((text, suggest) => {
-  // Local suggestions only. Typing never searches or sends private library data.
+chrome.omnibox?.setDefaultSuggestion({ description: 'Seek a verse, a word, or a note you wrote' });
+chrome.omnibox?.onInputChanged.addListener(async (text, suggest) => {
+  // Local suggestions only. Typing never searches or sends private notes.
   const query = String(text).trim().slice(0, 200), escaped = escapeSuggestion(query);
-  suggest(query ? [
-    { content: query, description: `Open in Feason: <match>${escaped}</match>` },
-    { content: `find ${query.replace(/^find\s+/i, '')}`, description: `Search your private library: ${escaped}` },
-  ] : []);
+  if (!query) { suggest([]); return; }
+  const found = classifySeek(query, await localBooks().catch(() => []));
+  suggest([
+    { content: query, description: `Seek <match>${escaped}</match> in your notes` },
+    ...(found.reference ? [{ content: found.reference, description: `${escapeSuggestion(found.reference)} <dim>· open the passage</dim>` }] : []),
+    ...(found.word ? [{ content: `word ${found.word}`, description: `${escapeSuggestion(found.word)} <dim>· the biblical word</dim>` }] : []),
+  ]);
 });
 chrome.omnibox?.onInputEntered.addListener(async (input, disposition) => {
   try {
-    const destination = omniboxDestination(input, await localBooks());
-    await chrome.storage.session.set({ feasonSelection: { ...destination, nonce: Date.now() } });
-    const url = chrome.runtime.getURL('popup.html?surface=sidepanel');
+    await chrome.storage.session.set({ feasonSelection: { view: 'seek', query: String(input).trim().replace(/^(word|find)\s+/i, '').slice(0, 200), nonce: Date.now() } });
+    const url = chrome.runtime.getURL(TAB_PAGE);
     if (disposition === 'currentTab') await chrome.tabs.update({ url });
     else await chrome.tabs.create({ url, active: disposition !== 'newBackgroundTab' });
   } catch { await openComposer(); }
 });
 chrome.commands?.onCommand.addListener((name, tab) => {
-  if (name !== 'feason-study-page') return;
+  const view = { 'feason-open-panel': 'page', 'feason-share': 'gleam' }[name];
+  if (!view) return;
   const opening = chrome.sidePanel?.open({ windowId: tab?.windowId }).catch(() => openComposer()) || openComposer();
-  void Promise.all([opening, chrome.storage.session.set({ feasonSelection: {tool:'page', nonce:Date.now()} })]);
+  void Promise.all([opening, chrome.storage.session.set({ feasonSelection: { view, nonce: Date.now() } })]);
 });

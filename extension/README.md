@@ -4,27 +4,15 @@ A Manifest V3 Chrome extension that posts to Feason's existing Gleam API from
 the toolbar, the `Command/Ctrl + Shift + G` shortcut, or a page/link/selection
 context menu.
 
-Version 1.4 follows the iOS Gleam composer: Cormorant Garamond headings,
-EB Garamond writing, DM Sans controls, category-colored rooms, stained-glass
-capsules, and a dark writing pane. All fonts and their licenses are bundled;
-the popup makes no font requests to external services.
-
-## Study companion
-
-Choose **Keep open** for a persistent sidebar with Today, Scripture, Ask Feasy, Library, Practice, Studies,
-Words, and Gleam. Context-menu selections prepare a tool; they never submit a
-question, save, or post automatically. Feasy uses the account’s existing
-allowance and sends a bounded excerpt with your question. Sources are the
-passages actually cited; grounding checks are shown without claiming infallibility.
-
-Scripture lookup uses the public-domain WEB translation. Word lookup is read-only
-and includes supplied provenance and occurrence links. Private inbox items sync
-to Feason’s website, including mobile browsers; they are not encrypted journal
-entries. The companion iOS update adds a native reading library and a private inbox destination in its existing share sheet.
-
-Resource Gleams can include an image up to 5 MB. Images remain local until Post.
-All Gleam kinds can carry a verse anchor. Preview shows the exact text, source,
-image, and anchor before an explicit post. Session drafts also preserve these.
+Version 2.0 is a notebook in the margin of the web. Click Feason (or press
+`Command/Ctrl + Shift + S`) for a note that is ready to type; open the side
+panel (`Command/Ctrl + Shift + K`) for This page, Notebook, Rooms and Ponder
+with Seek on top; share with `Command/Ctrl + Shift + G`. `app.html` serves all
+three surfaces (popup, side panel, full tab). `notes.mjs` holds the rules for
+anchors, homes, Seek and Ponder; `journal.mjs` seals journal entries in
+Feason's format; `pen.mjs` is the on-page pill, injected only after Feason is
+chosen on a page. Some sections below still describe 1.4 behaviour and need a
+pass before release; `CHANGELOG.md` lists what changed and the known limits.
 
 ```mermaid
 flowchart LR
