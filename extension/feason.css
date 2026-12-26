@@ -316,3 +316,15 @@ dialog.preview .actions { display:flex; gap:8px; margin-top:16px; }
   .btn, .chip, .card, .room { transition:background-color 140ms ease, border-color 140ms ease, transform 140ms ease; }
   button:not(:disabled):active { transform:scale(.98); }
 }
+
+.timeline { height: 8px; border-radius: 6px; background: #d7cbbc; position: relative; margin: 12px 4px; }
+.timeline-mark { position: absolute; top: -3px; width: 3px; height: 14px; background: #8e6b29; border-radius: 2px; }
+.export-preview { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; font: 14px/1.6 var(--serif); }
+audio { width: 100%; }
+@media print {
+  .top, .tab-top, .no-print { display: none !important; }
+  html, body, #app, .tab-body, .view { height: auto !important; overflow: visible !important; width: auto !important; max-width: none !important; background: white !important; color: black !important; }
+  .export-preview { color: black !important; }
+}
+.gleam-image { display: block; max-width: 100%; max-height: 240px; object-fit: contain; border-radius: 8px; }
+body[data-theme="night"] .tab-top { background: rgba(20, 31, 31, .96); border-color: rgb(251 249 244 / 14%); }

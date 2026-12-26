@@ -89,17 +89,45 @@ describe('every note finds its home', () => {
     expect(write.headers.Authorization).toBe('Bearer synthetic-token');
   });
 
-  it('keeps a Scripture note in the Reading Library, and says so, when Feason refuses the extension', async () => {
+  it('keeps a rejected Scripture note unsaved until a member explicitly changes its home', async () => {
     const { send, calls } = await harness({
       '/api/scripture/notes/append': () => Response.json({ error: 'Forbidden' }, { status: 403 }),
       '/api/reading-inbox': () => ({ item: { id: 'kept' } }),
     });
     const draft = { home: 'scripture', anchor: 'verse', text: 'Set, not gripped.', context: { url: 'https://example.com/essay', title: 'Essay', reference: 'Hebrews 6:19' } };
-    expect(await send({ type: 'feason:note-save', draft })).toEqual({ home: 'library', id: 'kept', fallbackFrom: 'scripture' });
+    expect(await send({ type: 'feason:note-save', draft })).toMatchObject({ ok: false, error: expect.stringMatching(/draft is unchanged/) });
+    expect(calls.some(call => call.path === '/api/reading-inbox')).toBe(false);
+    expect(await send({ type: 'feason:note-save', draft: { ...draft, home: 'library', anchor: 'page' } })).toEqual({ home: 'library', id: 'kept' });
     expect(calls.find(call => call.path === '/api/scripture/notes/append').body).toEqual({ book: 58, chapter: 6, verse: 19, content: 'Set, not gripped.', label: 'From Chrome' });
     expect(calls.find(call => call.path === '/api/reading-inbox').body).toMatchObject({ reference: 'Hebrews 6:19', note: 'Set, not gripped.' });
     const nowhere = await send({ type: 'feason:note-save', draft: { ...draft, context: { reference: 'Hebrews 6:19' } } });
     expect(nowhere).toMatchObject({ ok: false, error: expect.stringMatching(/Scripture notes/) });
+  });
+
+  it('writes authorized Scripture notes and grades without publishing, and stops denied grades', async () => {
+    const card = '11111111-1111-4111-8111-111111111111';
+    const { send, calls } = await harness({
+      '/api/scripture/notes/append': () => ({ ok: true }),
+      [`/api/memorize/${card}`]: options => JSON.parse(options.body).grade === 'good' ? { ok: true } : Response.json({ error: 'Forbidden' }, { status: 403 }),
+    });
+    expect(await send({ type: 'feason:note-save', draft: { home: 'scripture', text: 'My note', context: { reference: 'John 15:5' } } })).toEqual({ home: 'scripture', reference: 'John 15:5' });
+    expect(await send({ type: 'feason:practice-grade', id: card, grade: 'good' })).toEqual({ ok: true });
+    expect(await send({ type: 'feason:practice-grade', id: card, grade: 'again' })).toMatchObject({ ok: false, status: 403 });
+    for (const call of calls.filter(call => call.method === 'POST')) expect(call.headers.Authorization).toBe('Bearer synthetic-token');
+    expect(calls.find(call => call.path === `/api/memorize/${card}`).body).toEqual({ grade: 'good', publishAchievement: false });
+  });
+
+  it('isolates temporary mappings and consent across account switches', async () => {
+    const { send, local, session } = await harness();
+    await send({ type: 'feason:mapping-queue', draft: { text: 'Private previous point' } });
+    local.feasonAuthToken = 'replacement-token';
+    local.feasonDraftOwner = 'different-owner';
+    local.feasyPermission = { owner: 'different-owner', version: 'old' };
+    local.feasonRooms = [{ name: 'Private previous room' }];
+    expect(await send({ type: 'feason:mapping-list' })).toEqual([]);
+    expect(session.feasonMappingQueue).toBeUndefined();
+    expect(local.feasonRooms).toBeUndefined();
+    expect(local.feasyPermission).toBeUndefined();
   });
 
   it('saves a lecture note at its moment and seeks across every notebook in one answer', async () => {
@@ -118,6 +146,20 @@ describe('every note finds its home', () => {
     expect(found.notes.map(note => note.id)).toEqual(['library:p1', 'scripture:s1', 'lecture:l2']);
   });
 
+  it('requires a real moment and refuses to seek in a different active video', async () => {
+    const { chrome, send, calls } = await harness();
+    const invalid = await send({ type: 'feason:note-save', draft: { home: 'lecture', text: 'A thought', context: { url: 'https://www.youtube.com/watch?v=abcdefghijk' } } });
+    expect(invalid).toMatchObject({ ok: false, error: expect.stringMatching(/real moment/) });
+    expect(calls.some(c => c.method === 'POST')).toBe(false);
+    chrome.tabs.query.mockResolvedValue([{ id: 4, url: 'https://www.youtube.com/watch?v=abcdefghijk' }]);
+    const rejected = await send({ type: 'feason:seek-video', videoId: '12345678901', seconds: 42 });
+    expect(rejected).toMatchObject({ ok: false });
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+    chrome.scripting.executeScript.mockResolvedValue([{ result: { seconds: 42, duration: 120 } }]);
+    expect(await send({ type: 'feason:seek-video', videoId: 'abcdefghijk', seconds: 42 })).toEqual({ seconds: 42, duration: 120 });
+    expect(chrome.scripting.executeScript).toHaveBeenCalledWith(expect.objectContaining({ args: ['abcdefghijk', 'seek', 42] }));
+  });
+
   it('accepts only a sealed journal entry and never sees its words', async () => {
     const { send, calls } = await harness({ '/api/journal': () => ({ id: 'j1' }) });
     expect(await send({ type: 'feason:journal-save', entry: { encrypted_title: 'plain words', encrypted_body: 'more', salt: 'x' } })).toMatchObject({ ok: false });
@@ -130,13 +172,16 @@ describe('every note finds its home', () => {
     const { send, local, session, calls } = await harness();
     session.gleamDraft = { body: 'x' }; session.noteDraft = { text: 'y' };
     await send({ type: 'feason:mapping-queue', draft: { text: 'What if returning is the hope?' } });
-    expect(local.feasonMappingQueue).toHaveLength(1);
-    expect(calls).toEqual([]);
+    expect(local.feasonMappingQueue).toBeUndefined();
+    expect(session.feasonMappingQueue.points).toHaveLength(1);
+    expect(await send({ type: 'feason:mapping-list' })).toHaveLength(1);
+    expect(calls.every(call => call.path === '/api/extension/account')).toBe(true);
     await send({ type: 'feason:sign-out' });
     expect(local.feasonAuthToken).toBeUndefined();
     expect(local.feasonMappingQueue).toBeUndefined();
     expect(session.gleamDraft).toBeUndefined();
     expect(session.noteDraft).toBeUndefined();
+    expect(session.feasonMappingQueue).toBeUndefined();
   });
 
   it('asks Feasy with the account header, and with the provider permission only after it is agreed', async () => {
@@ -147,7 +192,9 @@ describe('every note finds its home', () => {
     expect(first.headers['X-Feason-Account']).toBe('synthetic-account');
     expect(first.headers['x-feasy-permission']).toBeUndefined();
     expect(session.feasonChatState).toMatchObject({ status: 'success', text: 'Hope rests on promise.' });
-    await send({ type: 'feason:feasy-agree', version: 'evolved.openai-voyage.1' });
+    expect(await send({ type: 'feason:feasy-agree', version: 'evolved.openai-voyage.1' })).toMatchObject({ ok: false });
+    session.feasonChatState = { needsPermission: true, version: 'evolved.openai-voyage.1' };
+    expect(await send({ type: 'feason:feasy-agree', version: 'evolved.openai-voyage.1' })).toMatchObject({ ok: true });
     await send({ type: 'feason:ask', question: 'What is hope?' });
     expect(calls.filter(call => call.path === '/api/razon/chat').at(-1).headers['x-feasy-permission']).toBe('evolved.openai-voyage.1');
   });

@@ -2,8 +2,8 @@
 // type), the side panel (This page · Notebook · Rooms · Ponder, Seek on top)
 // and the notebook in a full tab.
 import { h, replace, icon, send, marked, hostOf, clockTime, relativeDay } from './ui.mjs';
-import { FEASON_ORIGIN, CATEGORIES, categoryDetails, categoryLimit, gleamPayload, publicGleamSource, textLimitWithSource, draftFromContext } from './shared.mjs';
-import { videoTimestamp, sourceHref, checkRecall } from './library.mjs';
+import { FEASON_ORIGIN, CATEGORIES, categoryDetails, categoryLimit, gleamPayload, publicGleamSource, textLimitWithSource, draftFromContext, imageData } from './shared.mjs';
+import { videoTimestamp, sourceHref, checkRecall, CACHE_NAME, studyMarkdown } from './library.mjs';
 import {
   KINDS, KIND_LABELS, HOMES, MARK_LABELS, FILTERS, suggestKind, noticed, anchorChoices, defaultAnchor, homesFor, homeReason,
   cardLabel, matchesTerms, ponderQueue, gradePreview, recallGaps, youtubeId, parseReference,
@@ -21,7 +21,9 @@ const state = {
   chat: null, ponder: { date: '', done: [], dismissed: [] }, opened: null, carried: [], gleam: null, postState: null, status: '',
 };
 let journalSecret = ''; // Held in memory while this surface is open; never written to disk.
-let lastNonce = 0;
+let lastNonce = 0, epoch = 0, audioUrl = '';
+function stopAudio() { if (audioUrl) URL.revokeObjectURL(audioUrl); audioUrl = ''; }
+window.addEventListener('pagehide', stopAudio);
 
 const today = () => new Date().toISOString().slice(0, 10);
 const openUrl = url => chrome.tabs.create({ url });
@@ -34,13 +36,16 @@ const mark = home => {
 const status = (text, error = false) => h(`p.status${error ? '.error' : ''}`, { role: 'status', text });
 
 function go(view, patch = {}) {
+  if (view !== state.view) stopAudio();
   Object.assign(state, patch, { view, status: '' });
   render();
 }
 
 async function guard(task, onError) {
-  try { return await task(); }
+  const generation = epoch;
+  try { const result = await task(); return generation === epoch ? result : undefined; }
   catch (error) {
+    if (generation !== epoch) return undefined;
     if (error.status === 401) { state.signedIn = false; render(); return undefined; }
     if (onError) onError(error.message); else { state.status = error.message; render(); }
     return undefined;
@@ -53,11 +58,11 @@ function render() {
   document.body.dataset.view = state.view;
   document.body.dataset.theme = state.view === 'ponder' ? 'night' : state.view === 'gleam' ? 'gleam' : 'day';
   if (state.view === 'gleam') document.body.dataset.category = state.gleam?.category || 'reflection';
-  if (!state.signedIn) return replace(app, signInView());
+  if (!state.signedIn && state.view !== 'downloads') return replace(app, signInView());
   if (state.view === 'quick') return replace(app, quickView());
   const full = { write: writeView, gleam: gleamView, journal: journalView, mapping: mappingView }[state.view];
   if (full && surface !== 'tab') return replace(app, full());
-  const body = (full || { page: pageView, notebook: notebookView, rooms: roomsView, ponder: ponderView, seek: seekView, card: cardView, settings: settingsView }[state.view] || pageView)();
+  const body = (full || { page: pageView, notebook: notebookView, rooms: roomsView, ponder: ponderView, seek: seekView, card: cardView, settings: settingsView, downloads: downloadsView, export: exportView }[state.view] || pageView)();
   if (surface === 'tab') return replace(app, tabTop(), h('div.tab-body', {}, body));
   return replace(app, panelTop(), body);
 }
@@ -105,24 +110,29 @@ function signInView() {
   } });
   const message = status(state.status, true);
   return h('section.sign-in', {}, h('img', { src: 'feason-logo.png', alt: '' }), h('p.label', { text: 'A notebook in the margin of the web' }),
-    h('h1', { text: 'Read with a pen.' }), h('p', { text: 'Write while you read and watch. Every note finds its home in the Feason you already use.' }), button, message);
+    h('h1', { text: 'Read with a pen.' }), h('p', { text: 'Write while you read and watch. Every note finds its home in the Feason you already use.' }), button, h('button.btn.ghost', { type: 'button', text: 'Saved offline chapters', onclick: openDownloads }), message);
 }
 
 // ---------- Loading ----------
 
 async function loadPage() {
-  await guard(async () => {
-    state.context = { ...state.context, ...(await send('feason:context')) };
-    render();
-    state.here = await send('feason:here', { url: state.context.url });
-    if (!state.book) state.book = await send('feason:notebook');
-    render();
-  });
+  const generation = epoch;
+  const context = await guard(() => send('feason:context'));
+  if (!context || generation !== epoch) return;
+  state.context = context;
+  const here = await guard(() => send('feason:here', { url: context.url }));
+  if (!here || generation !== epoch) return;
+  state.here = here;
+  const timeline = here.video ? await send('feason:video-state', { videoId: here.video }).catch(() => null) : null;
+  if (generation !== epoch) return;
+  state.here.timeline = timeline;
+  if (!state.book) await loadBook();
+  if (generation === epoch) render();
 }
 
 async function loadBook(force = false) {
   if (state.book && !force) return;
-  await guard(async () => { state.book = await send('feason:notebook'); render(); });
+  const book = await guard(() => send('feason:notebook')); if (book) { state.book = book; render(); }
 }
 
 function ponderWaiting() {
@@ -159,8 +169,7 @@ async function saveDraft(report) {
   const saved = await guard(() => send('feason:note-save', { draft: { ...draft, alsoVerse } }), report);
   if (!saved) return undefined;
   state.book = null; state.draft = null;
-  const where = saved.fallbackFrom ? 'Noted in your Reading Library. Feason does not take Scripture notes from Chrome yet.'
-    : saved.home === 'scripture' ? `Noted beside ${saved.reference}.` : saved.home === 'lecture' ? `Noted in Lecture${saved.beside ? ', and beside the verse' : ''}.` : 'Noted.';
+  const where = saved.home === 'scripture' ? `Noted beside ${saved.reference}.` : saved.home === 'lecture' ? `Noted in Lecture${saved.beside ? ', and beside the verse' : ''}.` : 'Noted.';
   return where;
 }
 
@@ -251,7 +260,7 @@ function writeView() {
 function noteCard(note, { compact = true } = {}) {
   const place = note.home === 'scripture' ? 'Scripture notes · beside the verse' : HOMES[note.home].label;
   return h('article.card', { class: note.shape === 'moment' ? 'moment' : '' },
-    note.shape === 'moment' ? h('button.stamp', { type: 'button', text: videoTimestamp(note.seconds), title: 'Return to this moment', onclick: () => send('feason:seek-video', { seconds: note.seconds }).catch(() => openUrl(sourceHref({ url: note.url, mediaSeconds: note.seconds }))) }) : null,
+    note.shape === 'moment' ? h('button.stamp', { type: 'button', text: videoTimestamp(note.seconds), title: 'Return to this moment', onclick: () => send('feason:seek-video', { seconds: note.seconds, videoId: youtubeId(note.url) }).catch(() => openUrl(sourceHref({ url: note.url, mediaSeconds: note.seconds }))) }) : null,
     h('div', { style: 'min-width:0;flex:1;display:flex;flex-direction:column;gap:6px' },
       note.quote ? h(`span.quote-line${compact ? '.clip' : ''}`, { text: `${note.quote}”` }) : null,
       note.reference && note.shape !== 'verse' ? h('span', {}, h('span.ref', { text: note.reference })) : null,
@@ -272,13 +281,22 @@ function pageView() {
   const input = h('input', { type: 'text', maxLength: 5000, placeholder: talk ? 'What is worth keeping from this moment?' : 'Write a note on this page…', 'aria-label': talk ? 'New note on this talk' : 'New note on this page' });
   const pause = h('input', { type: 'checkbox', checked: true });
   const message = status(state.status);
-  let moment = context.mediaSeconds;
-  input.addEventListener('focus', async () => { if (talk && pause.checked) { const seconds = await send('feason:video-pause').catch(() => null); if (Number.isInteger(seconds)) moment = seconds; } });
+  let moment = null, capture;
+  input.addEventListener('focus', () => {
+    if (talk) capture = (pause.checked ? send('feason:video-pause', { videoId: here.video }) : send('feason:video-state', { videoId: here.video }).then(data => data.seconds))
+      .then(seconds => { moment = Number.isInteger(seconds) ? seconds : null; }).catch(() => { moment = null; });
+  });
   const quickSave = async event => {
     event.preventDefault();
+    const generation = epoch;
     const text = input.value.trim();
     if (!text) return startNote({});
-    const draftContext = { ...context, mediaSeconds: talk ? (Number.isInteger(moment) ? moment : 0) : null };
+    if (talk) {
+      await capture;
+      if (generation !== epoch) return;
+      if (!Number.isInteger(moment)) { message.textContent = 'Open the talk and select Feason to capture its current moment.'; return; }
+    }
+    const draftContext = { ...context, mediaSeconds: talk ? moment : null };
     state.draft = { text, context: draftContext, anchor: talk ? 'moment' : 'page', home: talk ? 'lecture' : 'library', kind: suggestKind(text), ponder: true };
     message.textContent = 'Saving…';
     const done = await saveDraft(error => { message.textContent = error; message.classList.add('error'); });
@@ -291,6 +309,7 @@ function pageView() {
           h('span.meta', { text: `${hostOf(context.url)} · ${notes.length ? `${notes.length} note${notes.length === 1 ? '' : 's'} here` : 'no notes here yet'}` })))
         : h('p.empty', { text: 'Open a page, an article or a talk. Click Feason there and the page attaches itself to your note.' }),
       talk ? h('p.meta', {}, 'Saved to Lecture on Feason · ', h('a', { text: 'Open the room', onclick: () => feason(`/discernment/lecture?v=${here.video}`) })) : null,
+      talk ? talkTimeline(here.timeline, notes) : null,
       rows.length ? h('section.from-feason', {}, h('h2.label', { text: 'From your Feason' }), rows.map(([name, text, action, onclick]) => h('button', { type: 'button', onclick }, icon(name, 16, 1.6), h('span', { text }), h('span.go', { text: action })))) : null,
       h('section.section', {},
         h('div.section-head', {}, h('h2.label', { text: `Your notes here · ${notes.length}` }), h('span.meta', { text: talk ? 'in talk order' : 'newest first' })),
@@ -333,7 +352,9 @@ function notebookView() {
     room ? h('div.section-head', {}, h('h1.display', { text: room.name, style: 'font-size:34px' }), h('div.chips', {},
       h('button.btn.small.ghost', { type: 'button', text: 'Prepare Flock study pack →', onclick: () => { const ids = shown.filter(note => note.home === 'library').slice(0, 10).map(note => note.sourceId); if (ids.length) feason(`/reading-inbox/pack?items=${ids.join(',')}`); } }),
       h('button.text-btn', { type: 'button', text: 'All notes', onclick: () => go('notebook', { room: null }) }))) : null,
+    h('div.chips', {}, h('button.btn.small.ghost', { type: 'button', text: 'Export notes', onclick: () => go('export', { exportNotes: shown }) })),
     h('div.filters', {}, FILTERS.map(([key, label, test]) => h('button.chip.filter', { type: 'button', 'aria-pressed': String(state.filter === key), text: key === 'kept' ? `${label} · ${notes.filter(test).length}` : label, onclick: () => go('notebook', { filter: key }) }))),
+    state.status ? status(state.status) : null,
     unavailable.length ? status(`${unavailable.join(' and ')} could not be read just now.`, true) : null,
     surface !== 'tab' ? h('button.text-btn', { type: 'button', text: 'Open your notebook in a full tab ↗', style: 'text-align:left', onclick: () => openUrl(chrome.runtime.getURL('app.html?surface=tab')) }) : null,
     h('div.wall', {}, room || state.filter !== 'all' ? null : head, shown.map(wallCard)),
@@ -382,9 +403,9 @@ function roomsView() {
     event.preventDefault();
     if (!name.value.trim()) return;
     state.rooms = [...state.rooms, { id: crypto.randomUUID(), name: name.value.trim(), terms: parse() }].slice(-40);
-    await chrome.storage.sync.set({ feasonRooms: state.rooms }); render();
+    await chrome.storage.local.set({ feasonRooms: state.rooms }); render();
   };
-  const remove = async room => { state.rooms = state.rooms.filter(entry => entry.id !== room.id); await chrome.storage.sync.set({ feasonRooms: state.rooms }); render(); };
+  const remove = async room => { state.rooms = state.rooms.filter(entry => entry.id !== room.id); await chrome.storage.local.set({ feasonRooms: state.rooms }); render(); };
   return h('div.view', { style: surface === 'tab' ? 'padding:0;overflow:visible' : '' },
     h('div', {}, h('h1.display', { text: 'Rooms', style: 'font-size:40px' }), h('p.serif', { text: 'A room is a seek you keep. Name it once and it fills itself with every note, verse and page that belongs there.', style: 'font-size:17px;color:var(--ink-3);max-width:560px' })),
     h('div.rooms', {},
@@ -410,7 +431,7 @@ async function runSeek(query) {
 }
 
 async function ask(question, selection = '', agreeVersion = '') {
-  if (agreeVersion) await send('feason:feasy-agree', { version: agreeVersion });
+  if (agreeVersion && !await guard(() => send('feason:feasy-agree', { version: agreeVersion }))) return;
   state.chat = { status: 'pending', query: question, text: '', passages: [] }; render();
   chrome.runtime.sendMessage({ type: 'feason:ask', question, selection, threadId: '' }).catch(() => {});
 }
@@ -441,8 +462,10 @@ function seekView() {
     if (!journalSecret) return go('journal', { journalStep: 'unlock', carried: [], afterUnlock: 'seek' });
     const entries = await guard(() => send('feason:journal-list'));
     if (!entries) return;
+    const generation = epoch, secret = journalSecret;
     const opened = [];
-    for (const entry of entries) { try { const plain = await openEntry(journalSecret, entry); if (`${plain.title} ${plain.body}`.toLowerCase().includes(seek.query.toLowerCase())) opened.push({ ...plain, id: entry.id }); } catch { /* Sealed with another secret. */ } }
+    for (const entry of entries) { try { const plain = await openEntry(secret, entry); if (`${plain.title} ${plain.body}`.toLowerCase().includes(seek.query.toLowerCase())) opened.push({ ...plain, id: entry.id }); } catch { /* Sealed with another secret. */ } }
+    if (generation !== epoch) return;
     seek.sealed = opened; render();
   };
   const noteRow = note => h('button.result-row', { type: 'button', onclick: () => go('card', { opened: note }) },
@@ -459,7 +482,8 @@ function seekView() {
           h('button.btn.small', { type: 'button', text: 'Note on this verse', onclick: () => startNote({ reference: result.passage.reference, verseText: result.passage.verses.map(v => v.text).join(' '), prefer: 'verse' }) }),
           h('button.btn.small.ghost', { type: 'button', text: 'Read on Feason ↗', onclick: () => feason(result.passage.href) }),
           h('button.btn.small.ghost', { type: 'button', text: 'Memorize', onclick: async event => { const card = await guard(() => send('feason:practice-add', { card: memorizeCard(result.passage) })); if (card) event.target.textContent = 'In your queue ✓'; } }),
-          h('button.btn.small.ghost', { type: 'button', text: 'Keep offline', onclick: async event => { const saved = await guard(() => send('feason:download', { reference: result.passage.reference })); if (saved) event.target.textContent = 'Kept offline ✓'; } })))) : null,
+          ...[false, true].map(audio => h('button.btn.small.ghost', { type: 'button', text: audio ? 'Download text + narration' : 'Keep text offline', onclick: async event => { event.target.disabled = true; const saved = await guard(() => send('feason:download', { reference: result.passage.reference, audio })); if (saved) event.target.textContent = 'Kept offline ✓'; event.target.disabled = false; } })),
+          h('button.btn.small.ghost', { type: 'button', text: 'Saved offline chapters', onclick: openDownloads })))) : null,
     result?.word && show('words') ? h('button.card.word', { type: 'button', onclick: () => feason(`/lexicon?q=${encodeURIComponent(result.word.strongs || result.word.lemma)}`) },
       h('span.lemma', { text: result.word.lemma }), h('span', { style: 'display:flex;flex-direction:column;gap:3px;min-width:0' }, h('strong', { text: `${result.word.transliteration || ''} · ${result.word.strongs || ''}`, style: 'font-size:13px' }), h('span.gloss', { text: result.word.gloss || '' })), h('span.label', { text: 'Word' })) : null,
     result && show('notes') ? h('section.section', { style: 'gap:0' }, h('h2.label', { text: `In your notes · ${result.notes.length}` }),
@@ -492,10 +516,14 @@ function ponderView() {
 function recallCard(entry) {
   const card = entry.card, preview = gradePreview(card);
   const attempt = h('textarea', { maxLength: 8000, placeholder: 'Write what you remember…', 'aria-label': 'Your words' });
-  const reveal = h('div');
+  const reveal = h('div'), gradeMessage = status('');
+  let grading = false;
   const grade = async value => {
+    if (grading) return; grading = true;
+    reveal.querySelectorAll('button').forEach(button => { button.disabled = true; });
     const saved = await guard(() => send('feason:practice-grade', { id: card.id, grade: value }), text => { state.status = /403|origin|forbidden/i.test(text) ? 'Feason could not record this review from Chrome. Your queue is unchanged.' : text; });
-    if (saved) state.book.due = state.book.due.filter(due => due.id !== card.id);
+    if (!saved) { gradeMessage.textContent = state.status || 'Could not record this review. Try again.'; grading = false; reveal.querySelectorAll('button').forEach(button => { button.disabled = false; }); return; }
+    state.book.due = state.book.due.filter(due => due.id !== card.id);
     await ponderDone(entry.id);
   };
   const show = () => replace(reveal, h('div.rule'), h('span.mini', { text: card.translation === 'WEB' ? 'WORLD ENGLISH BIBLE' : String(card.translation || 'SCRIPTURE').toUpperCase() }),
@@ -503,7 +531,7 @@ function recallCard(entry) {
     attempt.value.trim() ? h('span.mini', { text: checkRecall(attempt.value, card.text).exact ? 'WORD FOR WORD' : 'THE DOTTED WORDS ARE THE ONES TO RETURN TO' }) : null,
     h('div.grades', {}, ['again', 'hard', 'good', 'easy'].map(value => h(`button${value === 'good' ? '.good' : ''}`, { type: 'button', onclick: () => grade(value) }, value[0].toUpperCase() + value.slice(1), h('small', { text: preview[value] })))));
   return h('article.recall', {}, h('span.label', { text: `Recall · memorizing since ${new Date(card.created_at).toLocaleDateString([], { month: 'long' })}` }), h('h2', { text: card.ref_label || 'A verse' }),
-    h('span.mini', { text: 'YOUR WORDS' }), attempt, reveal.childNodes.length ? null : h('button.btn.primary', { type: 'button', text: 'Reveal', onclick: event => { event.target.remove(); show(); } }), reveal);
+    h('span.mini', { text: 'YOUR WORDS' }), attempt, reveal.childNodes.length ? null : h('button.btn.primary', { type: 'button', text: 'Reveal', onclick: event => { event.target.remove(); show(); } }), reveal, gradeMessage);
 }
 
 function resurfaceCard(entry, active) {
@@ -566,7 +594,9 @@ function journalView() {
   const save = async event => {
     event.preventDefault();
     try {
+      const generation = epoch;
       const entry = await sealEntry(journalSecret, title.value, `${carriedBody(state.carried)}${body.value}`);
+      if (generation !== epoch) return;
       const saved = await guard(() => send('feason:journal-save', { entry }), text => { message.textContent = text; });
       if (saved) { state.carried = []; await open('notebook'); state.status = 'Sealed in your journal.'; render(); }
     } catch (error) { message.textContent = error.message; }
@@ -585,10 +615,11 @@ function mappingView() {
   const kinds = h('div.chips'), list = h('div.section'), message = status('');
   const drawKinds = () => replace(kinds, ['action', 'reflection', 'question'].map(kind => h(`button.chip.kind-${kind}`, { type: 'button', 'aria-pressed': String(draft.kind === kind), text: KIND_LABELS[kind], onclick: () => { draft.kind = kind; drawKinds(); } })));
   const drawQueue = async () => {
-    const { feasonMappingQueue = [] } = await chrome.storage.local.get('feasonMappingQueue');
-    replace(list, feasonMappingQueue.length ? h('h2.label', { text: `Waiting for your mapping · ${feasonMappingQueue.length}` }) : null, feasonMappingQueue.map(point => h('div.card', {}, h('div.row', {}, kindChip(point.kind), h('strong', { text: point.title })),
-      h('div.row', {}, h('button.text-btn', { type: 'button', text: 'Copy', onclick: () => navigator.clipboard.writeText(`${point.title}\n\n${point.detail}`) }),
-        h('button.text-btn', { type: 'button', text: 'Placed ✓', onclick: async () => { await chrome.storage.local.set({ feasonMappingQueue: feasonMappingQueue.filter(entry => entry.id !== point.id) }); drawQueue(); } })))));
+    const queue = await guard(() => send('feason:mapping-list'), text => { message.textContent = text; }) || [];
+    replace(list, queue.length ? h('h2.label', { text: 'Temporary points to place · ' + queue.length }) : null, queue.map(point => h('div.card', {}, h('div.row', {}, kindChip(point.kind), h('strong', { text: point.title })),
+      h('p.note-text', { text: point.detail }),
+      h('div.chips', {}, ...[['Copy title', point.title], ['Copy detail', point.detail]].map(([label, contents]) => h('button.btn.small.ghost', { type: 'button', text: label, onclick: async () => { try { await navigator.clipboard.writeText(contents); message.textContent = 'Copied. Paste into the chosen mapping yourself.'; } catch { message.textContent = 'Copy was unavailable. Select the text here to copy it.'; } } })),
+        h('button.text-btn', { type: 'button', text: 'Placed / remove', onclick: async () => { if (await guard(() => send('feason:mapping-remove', { id: point.id }))) drawQueue(); } })))));
   };
   drawKinds(); void drawQueue();
   const keep = async () => { const saved = await guard(() => send('feason:mapping-queue', { draft: { ...draft, title: title.value } }), text => { message.textContent = text; }); if (saved) { message.textContent = 'Kept for your mapping.'; state.draft = null; drawQueue(); } };
@@ -598,10 +629,10 @@ function mappingView() {
       h('label.section', {}, h('span.label', { text: 'Point title' }), title),
       h('div.section', {}, h('span.label', {}, 'As ', h('span.step', { text: '1' })), kinds),
       h('div.card.paper', {}, h('div.row', {}, h('span.label', {}, 'On ', h('span.step', { text: '2' })), h('span.push', {}, mark('mapping'))),
-        h('p.meta', { text: 'Your mappings stay in feason.com’s encrypted vault in this browser, which this extension cannot open. Keep the point here, then place it on the map you choose.' })),
+        h('p.meta', { text: 'Your mappings stay in feason.com’s encrypted vault in this browser, which this extension cannot open. Keep a temporary copy, then open Inner Mappings, unlock your vault there yourself, and create a point. Copy the title and detail separately and paste them into the chosen point. Nothing is transferred automatically.' })),
       h('button.btn.tall.vault-btn', { type: 'button', text: 'Keep point for my mapping', onclick: keep }),
       h('button.btn.ghost', { type: 'button', text: 'Open Inner Mappings ↗', onclick: () => feason('/challenges') }),
-      message, list, h('p.meta', { text: 'Kept on this device only. No sync.', style: 'text-align:center' }))];
+      message, list, h('p.meta', { text: 'Temporary browser session only. Cleared at sign-out, account change or browser restart. Clipboard is used only when you click Copy.', style: 'text-align:center' }))];
 }
 
 // ---------- Gleam ----------
@@ -643,6 +674,7 @@ function gleamView() {
   const showPreview = () => {
     let payload; try { payload = gleamPayload(draft); } catch (error) { message.textContent = error.message; message.classList.add('error'); return; }
     replace(preview, h('p.label', { text: `Gleam · ${categoryDetails(draft.category).label}` }), h('h2', { text: 'A little light, ready to share.' }), h('p.body', { text: payload.body }),
+      draft.category === 'resource' && draft.image ? h('img.gleam-image', { src: draft.image, alt: 'Attached resource image' }) : null,
       draft.anchorLabel && payload.anchor ? h('p.meta', { text: `Anchored to ${draft.anchorLabel}` }) : null,
       h('div.actions', {}, h('button.btn', { type: 'button', text: 'Post Gleam', onclick: submit }), h('button.btn.ghost', { type: 'button', text: 'Keep writing', onclick: () => preview.close() })));
     preview.showModal();
@@ -654,19 +686,85 @@ function gleamView() {
   measure(); setTimeout(() => body.focus(), 0);
   return [
     h('header.gleam-head', {}, h('button.back', { type: 'button', text: 'Cancel', onclick: () => open(surface === 'tab' ? 'notebook' : 'page') }), h('h1', { text: 'New Gleam' }), h('button.preview', { type: 'button', text: 'Preview', onclick: showPreview })),
-    h('div.gleam-kinds', { role: 'group', 'aria-label': 'Gleam kind' }, CATEGORIES.map(category => h('button', { type: 'button', 'aria-pressed': String(draft.category === category.key), onclick: () => { draft.category = category.key; void persist(); render(); } }, h('i', { style: `background:${dots[category.key]}` }), category.label))),
+    h('div.gleam-kinds', { role: 'group', 'aria-label': 'Gleam kind' }, CATEGORIES.map(category => h('button', { type: 'button', 'aria-pressed': String(draft.category === category.key), onclick: () => { draft.category = category.key; if (category.key !== 'resource') draft.image = ''; void persist(); render(); } }, h('i', { style: `background:${dots[category.key]}` }), category.label))),
     h('section.gleam-card', { 'aria-label': 'Write your Gleam' },
       draft.fromNote || draft.sourceUrl ? h('div.gleam-from', {},
         h('div.row', {}, h('span.label', { text: draft.fromNote ? 'From your note' : 'Attached page' }), h('button.icon-btn', { type: 'button', 'aria-label': 'Remove attachment', onclick: () => { draft.fromNote = ''; draft.sourceUrl = ''; draft.sourceTitle = ''; void persist(); render(); } }, icon('close', 12, 2.2))),
         draft.fromNote ? h('p', { text: `“${draft.fromNote.slice(0, 240)}”` }) : null,
         h('small', { text: draft.sourceUrl ? `${publicGleamSource(draft.sourceUrl)} · your private note stays private` : 'Your private note stays private' })) : null,
       body,
+      draft.category === 'resource' ? h('div.section', {}, draft.image ? [h('img.gleam-image', { src: draft.image, alt: 'Attached resource image' }), h('button.text-btn', { type: 'button', text: 'Remove image', onclick: () => { draft.image = ''; void persist(); render(); } })] : h('label', {}, 'Attach a resource image (optional)', h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/gif', onchange: async event => {
+        const file = event.target.files?.[0], generation = epoch;
+        if (!file || file.size > 5 * 1024 * 1024) { message.textContent = 'Use a JPEG, PNG, WebP or GIF up to 5 MB.'; return; }
+        try {
+          const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file); });
+          if (!imageData(data)) throw new Error('Unsupported image');
+          if (generation !== epoch) return;
+          draft.image = data; await persist(); render();
+        } catch { message.textContent = 'Could not read this image. Choose another.'; }
+      } })), h('p.meta', { text: 'The image uploads only when you explicitly post.' })) : null,
       draft.category === 'aphorism' ? h('label.gleam-attribution', {}, 'WHOSE WORDS —', h('input', { maxLength: 80, value: draft.attribution || '', placeholder: 'leave blank if your own', oninput: event => { draft.attribution = event.target.value; void persist(); } })) : null,
       h('div.gleam-anchor', {}, draft.anchor ? [h('span.pill', {}, icon('anchor', 13, 1.8), `Anchored to ${draft.anchorLabel}`), h('button.text-btn', { type: 'button', text: 'Remove', onclick: () => { draft.anchor = null; draft.anchorLabel = ''; void persist(); render(); } })] : anchorInput),
       h('div.rule')),
     h('div.gleam-meta', {}, count, h('span', { text: 'Only shared when you post.' })),
     h('div.gleam-foot', {}, message, postButton, h('span', { text: 'Notes are never posted on their own.' })), preview,
   ];
+}
+
+function talkTimeline(timeline, notes) {
+  const marks = notes.filter(note => Number.isInteger(note.seconds) && note.seconds >= 0);
+  const duration = timeline?.duration;
+  return h('section.card', {}, h('h2.label', { text: 'Talk timeline' }),
+    h('p.meta', { text: duration ? `Current moment ${videoTimestamp(timeline.seconds)} · ${videoTimestamp(duration)} total` : 'Saved timestamps · open and invoke Feason on the talk for a live timeline.' }),
+    duration ? h('div.timeline', { role: 'img', 'aria-label': 'Distribution of saved moments' }, marks.filter(note => note.seconds <= duration).map(note => h('span.timeline-mark', { style: `left:${100 * note.seconds / duration}%` }))) : null,
+    h('div.chips', {}, marks.map(note => h('button.chip', { type: 'button', text: videoTimestamp(note.seconds), title: note.text.slice(0, 100), onclick: () => send('feason:seek-video', { seconds: note.seconds, videoId: youtubeId(note.url) }).catch(() => { const href = sourceHref({ url: note.url, mediaSeconds: note.seconds }); if (href) openUrl(href); }) }))));
+}
+async function openDownloads() {
+  const downloads = await guard(() => send('feason:downloads'));
+  if (downloads) go('downloads', { downloads, offlinePassage: null });
+}
+function downloadsView() {
+  const controls = h('div.section'), message = status('');
+  const items = state.downloads || [];
+  const read = async item => {
+    const chapter = await guard(() => send('feason:offline-passage', { reference: item.reference }), text => { message.textContent = text; });
+    if (chapter) replace(controls, h('h2.display', { text: chapter.reference }), h('p.verse-text', {}, chapter.verses.map(v => [h('sup', { text: v.verse }), v.text + ' '])));
+  };
+  const play = async item => {
+    stopAudio();
+    try {
+      if (!item.audio || !/^\d{1,3}-\d{1,3}$/.test(item.key)) throw new Error('No downloaded narration.');
+      const cache = await caches.open(CACHE_NAME);
+      const response = await cache.match(`${FEASON_ORIGIN}/api/extension/audio?book=${item.book}&chapter=${item.chapter}`);
+      if (!response) throw new Error('Downloaded recording is missing.');
+      const blob = await response.blob();
+      if (state.view !== 'downloads') return;
+      audioUrl = URL.createObjectURL(blob);
+      const audio = h('audio', { controls: true, src: audioUrl, preload: 'metadata', 'aria-label': item.reference + ' offline narration' });
+      replace(controls, h('h2.display', { text: item.reference }), audio,
+        h('label', {}, 'Speed ', h('select', { onchange: e => { audio.playbackRate = Number(e.target.value); } }, [0.75,1,1.25,1.5,2].map(rate => h('option', { value: rate, selected: rate === 1, text: rate + '×' })))));
+    } catch (error) { message.textContent = error.message; }
+  };
+  return h('div.view', {}, h('button.back', { type: 'button', text: '← Back', onclick: () => open(surface === 'tab' ? 'notebook' : 'page') }),
+    h('h1.display', { text: 'Offline chapters' }), h('p.meta', { text: 'Public WEB chapter text and available Feason chapter narration. No private account notes are downloaded. Playback uses only the saved recording.' }),
+    items.length ? items.map(item => h('article.card', {}, h('h2', { text: item.reference }), h('span.meta', { text: `${(item.bytes / 1048576).toFixed(1)} MB · ${item.audio ? 'text + narration' : 'text only'}` }),
+      h('div.chips', {}, h('button.btn.small', { type: 'button', text: 'Read offline', onclick: () => { stopAudio(); read(item); } }), item.audio ? h('button.btn.small', { type: 'button', text: 'Listen offline', onclick: () => play(item) }) : null,
+        h('button.btn.small.ghost', { type: 'button', text: 'Remove download', onclick: async () => { stopAudio(); if (await guard(() => send('feason:download-remove', { key: item.key }))) openDownloads(); } })))) : h('p.empty', { text: 'No saved chapters yet. Search Scripture while connected to download one.' }), controls, message);
+}
+function exportView() {
+  const notes = state.exportNotes || [];
+  const include = h('input', { type: 'checkbox' }), discussion = h('input', { type: 'checkbox' });
+  const preview = h('pre.export-preview');
+  const build = () => studyMarkdown(notes.map(note => ({ kind: note.raw?.kind || 'page', title: note.title || note.reference || 'Saved note', url: note.url ? sourceHref({ url: note.url, mediaSeconds: note.seconds }) : '', reference: note.reference, quote: note.quote, note: note.text })), include.checked, discussion.checked);
+  const refresh = () => { preview.textContent = build(); };
+  include.addEventListener('change', refresh); discussion.addEventListener('change', refresh); refresh();
+  return h('div.view.export-view', {}, h('button.back.no-print', { type: 'button', text: '← Notebook', onclick: () => go('notebook') }),
+    h('h1.display.no-print', { text: 'Export study sheet' }), h('p.meta.no-print', { text: 'Preview the selected notes. Private note text is excluded unless you choose to include it. Journal and mappings are never exported here.' }),
+    h('label.check.no-print', {}, include, 'Include my private note text'), h('label.check.no-print', {}, discussion, 'Add discussion prompts'),
+    h('div.chips.no-print', {}, h('button.btn', { type: 'button', text: 'Download Markdown', onclick: () => {
+      const url = URL.createObjectURL(new Blob([build()], { type: 'text/markdown;charset=utf-8' }));
+      const anchor = h('a', { href: url, download: 'feason-study-sheet.md' }); document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } }), h('button.btn.ghost', { type: 'button', text: 'Print / Save PDF', onclick: () => window.print() })), preview);
 }
 
 // ---------- Settings ----------
@@ -678,6 +776,7 @@ function settingsView() {
       [['Click Feason', 'A note, ready to type'], ['Select any text', 'Note · Ask Feasy · Gleam, once Feason is open on that page'], ['Open the panel', 'This page · Notebook · Rooms · Ponder'], ['feason ⇥ in the address bar', 'Seek a verse, a word, a note']].map(([key, text]) => h('div.row', {}, h('span.key', { text: key }), h('span.meta', { text })))),
     h('div.card', {}, h('p.label', { text: 'Three honest marks' }),
       h('div.row', {}, mark('library'), h('span.meta', { text: 'Saved to your Feason account, private.' })), h('div.row', {}, mark('journal'), h('span.meta', { text: 'Encrypted in this browser before it is saved.' })), h('div.row', {}, mark('mapping'), h('span.meta', { text: 'Stays in this browser. No sync.' }))),
+    h('button.btn.ghost', { type: 'button', text: 'Saved offline chapters', onclick: openDownloads }),
     h('button.btn.ghost', { type: 'button', text: 'Change keyboard shortcuts', onclick: () => openUrl('chrome://extensions/shortcuts') }),
     h('button.btn.ghost', { type: 'button', text: 'Share a Gleam', onclick: () => startGleam() }),
     h('button.btn.ghost', { type: 'button', text: 'Sign out', onclick: async () => { journalSecret = ''; await chrome.runtime.sendMessage({ type: 'feason:sign-out' }).catch(() => {}); state.book = null; } }));
@@ -704,7 +803,11 @@ async function applyRoute(route) {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.feasonAuthToken) { state.signedIn = Boolean(changes.feasonAuthToken.newValue); if (!state.signedIn) { journalSecret = ''; state.book = null; } render(); if (state.signedIn) void start(); }
+  if (area === 'local' && changes.feasonAuthToken) {
+    epoch++; stopAudio(); journalSecret = '';
+    Object.assign(state, { signedIn: Boolean(changes.feasonAuthToken.newValue), view: surface === 'popup' ? 'quick' : surface === 'tab' ? 'notebook' : 'page', context: { url: '', title: '', quote: '', references: [], themes: [] }, here: { notes: [], video: '' }, book: null, room: null, rooms: [], draft: null, seek: { query: '', scope: 'all', result: null, sealed: null }, chat: null, ponder: { date: '', done: [], dismissed: [] }, opened: null, carried: [], gleam: null, postState: null, exportNotes: [], status: '' });
+    render(); if (state.signedIn) void start();
+  }
   if (area !== 'session') return;
   if (changes.feasonSelection?.newValue && surface !== 'popup') void applyRoute(changes.feasonSelection.newValue);
   if (changes.feasonChatState) { state.chat = changes.feasonChatState.newValue || null; if (state.view === 'seek') render(); }
@@ -718,15 +821,20 @@ chrome.tabs?.onActivated?.addListener(() => { if (surface === 'sidepanel' && sta
 chrome.tabs?.onUpdated?.addListener((id, change, tab) => { if (surface === 'sidepanel' && state.view === 'page' && change.status === 'complete' && tab.active) void loadPage(); });
 
 async function start() {
-  const [session, local, sync] = await Promise.all([
+  const generation = epoch;
+  const owner = await guard(() => send('feason:account'));
+  if (!owner || generation !== epoch) { render(); return; }
+  const [session, local] = await Promise.all([
     chrome.storage.session.get(['feasonSelection', 'feasonChatState', 'feasonPostState']),
-    chrome.storage.local.get('feasonPonder'), chrome.storage.sync?.get('feasonRooms').catch(() => ({})) || {},
+    chrome.storage.local.get(['feasonPonder', 'feasonRooms']),
   ]);
+  if (generation !== epoch) return;
   state.books = await fetch(chrome.runtime.getURL('books.json')).then(response => response.json()).catch(() => []);
+  if (generation !== epoch) return;
   state.ponder = { date: '', done: [], dismissed: [], ...(local.feasonPonder || {}) };
-  state.rooms = Array.isArray(sync?.feasonRooms) ? sync.feasonRooms : [];
+  state.rooms = Array.isArray(local.feasonRooms) ? local.feasonRooms : [];
   state.chat = session.feasonChatState || null;
-  if (surface === 'popup') { state.context = { ...state.context, ...(await send('feason:context').catch(() => ({}))) }; state.draft = null; return render(); }
+  if (surface === 'popup') { const context = await send('feason:context').catch(() => ({})); if (generation !== epoch) return; state.context = { ...state.context, ...context }; state.draft = null; return render(); }
   if (session.feasonSelection) return applyRoute(session.feasonSelection);
   return open(state.view);
 }

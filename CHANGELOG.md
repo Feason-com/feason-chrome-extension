@@ -10,8 +10,11 @@ From a toolbox to a notebook, following the "Read with a pen" design.
 - Ponder replaces Practice: due verses to recall, then your own older notes, three a day.
 - Ten right-click items become four. The Gleam composer keeps its category colours, preview and explicit post.
 - After Feason is opened on a page, selecting text shows a Note · Ask Feasy · Gleam pill and references get a verse card. There is still no always-on content script and no new permission.
-- Not carried over yet: Markdown/print study export and the offline chapter audio player (chapters can still be kept offline from Seek).
-- Known limits, set by the Feason server today: Scripture notes and memorization grades are refused from the extension origin (a Scripture note falls back to the Reading Library with its reference, and says so); Inner Mappings cannot be written from outside feason.com, so points wait on this device; note kinds are stored as tags; rooms are saved in Chrome sync storage.
+- Markdown and print study sheets have an explicit private-note opt-in. Public WEB chapters can be downloaded as text or with available Feason narration, then read and played from local storage.
+- Sermon notes have timeline marks and validate the current video and captured time. Missing page access does not invent a timestamp.
+- Scripture note or grade failures preserve the draft or pending review; there is no automatic fallback write to another home.
+- Inner Mappings is an account-bound, temporary manual copy/paste handoff; the website's encrypted vault cannot be accessed by the extension. Rooms are local, not synced. Provider permission is tied to verified account identity. Private state is cleared on account changes.
+- Resource image attachment and preview remain available, with upload only on explicit post.
 
 ## 1.4.1
 

@@ -18,13 +18,14 @@ let verifiedToken = '', verifiedOwner = '', identityRequest;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.feasonAuthToken?.oldValue && changes.feasonAuthToken.newValue !== changes.feasonAuthToken.oldValue) {
     authGeneration++; chatController?.abort();
-    void chrome.storage.session.remove(['feasonSelection', 'feasonChatState', 'studyExport']);
+    void chrome.storage.session.remove(['feasonSelection', 'feasonChatState', 'studyExport', 'feasonMappingQueue']);
     void chrome.storage.local.remove('feasonPlayback');
   }
 });
 
-async function api(path, options = {}, publicRead = false) {
+async function api(path, options = {}, publicRead = false, expectedToken = null) {
   const { feasonAuthToken: token } = await chrome.storage.local.get('feasonAuthToken');
+  if (expectedToken && token !== expectedToken) throw new Error('Your account changed. Reopen Feason to continue.');
   if (!token && !publicRead) throw Object.assign(new Error(errorMessage(401)), { status: 401 });
   if (!publicRead) await ensureAccount(token);
   const response = await fetch(`${FEASON_ORIGIN}${path}`, {
@@ -64,9 +65,11 @@ async function ensureAccount(token) {
   if (current.feasonAuthToken !== token) throw new Error('Your account changed. Reopen Feason to continue.');
   if (current.feasonDraftOwner && current.feasonDraftOwner !== owner) {
     await chrome.storage.session.remove(privateSessionKeys);
+    await chrome.storage.local.remove(['feasonMappingQueue', 'feasonPonder', 'feasonRooms', 'feasyPermission', 'feasonPlayback']);
     await chrome.storage.session.set({ feasonAccountReset: Date.now() });
   }
   await chrome.storage.local.set({ feasonDraftOwner: owner });
+  return owner;
 }
 async function expireCredential(token) {
   const current = await chrome.storage.local.get(['feasonAuthToken', 'feasonDraftOwner']);
@@ -76,10 +79,10 @@ async function expireCredential(token) {
   if (!current.feasonDraftOwner) await chrome.storage.local.set({ feasonDraftOwner: 'unverified-previous-account' });
   await chrome.storage.local.remove('feasonAuthToken');
 }
-const privateSessionKeys = ['gleamDraft', 'pendingGleamDraft', 'feasonPostState', 'feasonAuthState', 'feasonChatState', 'feasonSelection', 'companionDraft', 'libraryDraft', 'studyExport', 'noteDraft', 'feasonSeek'];
+const privateSessionKeys = ['gleamDraft', 'pendingGleamDraft', 'feasonPostState', 'feasonAuthState', 'feasonChatState', 'feasonSelection', 'companionDraft', 'libraryDraft', 'studyExport', 'noteDraft', 'feasonSeek', 'feasonMappingQueue'];
 
-async function jsonApi(path, options = {}, publicRead = false) {
-  return (await api(path, options, publicRead)).json();
+async function jsonApi(path, options = {}, publicRead = false, expectedToken = null) {
+  return (await api(path, options, publicRead, expectedToken)).json();
 }
 
 const offline = createOfflineLibrary(path => api(path, {}, true));
@@ -108,14 +111,17 @@ async function askFeasy(message) {
   const query = studyQuestion(message.question, message.selection);
   const generation = authGeneration;
   chatController = new AbortController();
-  const state = { status: 'pending', query, text: '', passages: [], threadId: '', verification: null };
+  const state = { status: 'pending', query: String(message.question || '').trim().slice(0,350), text: '', passages: [], threadId: '', verification: null };
   await chrome.storage.session.set({ feasonChatState: state });
   try {
-    const { feasonAuthToken, feasyPermission } = await chrome.storage.local.get(['feasonAuthToken', 'feasyPermission']);
+    const { feasonAuthToken } = await chrome.storage.local.get('feasonAuthToken');
+    if (!feasonAuthToken) throw Object.assign(new Error(errorMessage(401)), { status: 401 });
+    const owner = await ensureAccount(feasonAuthToken);
+    const { feasyPermission } = await chrome.storage.local.get('feasyPermission');
     const response = await api('/api/razon/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Feason-Account': await accountOwner(feasonAuthToken), ...(typeof feasyPermission === 'string' ? { 'x-feasy-permission': feasyPermission } : {}) }, signal: AbortSignal.any([chatController.signal, AbortSignal.timeout(180_000)]),
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Feason-Account': owner, ...(feasyPermission?.owner === owner ? { 'x-feasy-permission': feasyPermission.version } : {}) }, signal: AbortSignal.any([chatController.signal, AbortSignal.timeout(180_000)]),
       body: JSON.stringify({ query, ...(typeof message.threadId === 'string' && message.threadId ? { thread_id: message.threadId } : {}) }),
-    });
+    }, false, feasonAuthToken);
     if (!response.body) throw new Error('Feasy did not return an answer.');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -186,6 +192,7 @@ async function signIn() {
     const previousOwner = previous.feasonDraftOwner || (previous.feasonAuthToken ? await accountOwner(previous.feasonAuthToken).catch(() => 'unverified-previous-account') : null);
     if (previousOwner && owner !== previousOwner) {
       await chrome.storage.session.remove(privateSessionKeys);
+      await chrome.storage.local.remove(['feasonMappingQueue', 'feasonPonder', 'feasonRooms', 'feasyPermission', 'feasonPlayback']);
       await chrome.storage.session.set({ feasonAccountReset: Date.now() });
     }
     if (owner) await chrome.storage.local.set({ feasonDraftOwner: owner });
@@ -220,10 +227,11 @@ async function postGleam(draft) {
       if (!image || image.bytes.byteLength > 5 * 1024 * 1024) throw new Error('Unsupported image');
       const form = new FormData();
       form.append('image', new Blob([image.bytes], { type: image.type }), `gleam.${image.type.split('/')[1]}`);
-      const uploaded = await jsonApi('/api/gleams/upload', { method: 'POST', body: form });
+      const uploaded = await jsonApi('/api/gleams/upload', { method: 'POST', body: form }, false, feasonAuthToken);
       if (typeof uploaded.url !== 'string' || !uploaded.url.startsWith('https://')) throw new Error('Upload failed');
       payload.image_url = uploaded.url;
     }
+    if ((await chrome.storage.local.get('feasonAuthToken')).feasonAuthToken !== feasonAuthToken) throw new Error('Your account changed.');
     const response = await fetch(`${FEASON_ORIGIN}/api/gleams`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${feasonAuthToken}`, 'Content-Type': 'application/json' },
@@ -231,6 +239,7 @@ async function postGleam(draft) {
       signal: AbortSignal.timeout(25_000),
     });
     const data = await response.json().catch(() => null);
+    if ((await chrome.storage.local.get('feasonAuthToken')).feasonAuthToken !== feasonAuthToken) return { ok: false, error: 'Your account changed.' };
     if (!response.ok) {
       if (response.status === 401) await expireCredential(feasonAuthToken);
       const error = errorMessage(response.status, data);
@@ -361,41 +370,39 @@ async function notesHere(url) {
   return { notes: [...library.map(fromLibrary), ...(lecture.notes || []).map(fromLecture)], video };
 }
 
-const post = (path, body, method = 'POST') => jsonApi(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const post = (path, body, method = 'POST', token = null) => jsonApi(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, false, token);
 
-// Writes a note into the notebook its anchor chose. If Feason does not yet
-// accept Scripture notes from the extension, the note is kept in the Reading
-// Library with its reference instead, and the member is told so.
+// Authorization failures do not silently redirect a private note to another home.
 async function saveNote(draft) {
+  const { feasonAuthToken: token } = await chrome.storage.local.get('feasonAuthToken');
+  if (!token) throw Object.assign(new Error(errorMessage(401)), { status: 401 });
   const books = await localBooks();
   const request = notePayload(draft, books);
   if (request.home === 'scripture') {
-    try { await post(request.path, request.body); return { home: 'scripture', reference: draft.context.reference }; }
+    try { await post(request.path, request.body, 'POST', token); return { home: 'scripture', reference: draft.context.reference }; }
     catch (error) {
-      if (error.status !== 403 || !sourcePageUrl(draft.context?.url)) throw error.status === 403 ? new Error('Feason does not accept Scripture notes from the extension yet. Choose Reading Library or Journal.') : error;
-      const fallback = notePayload({ ...draft, home: 'library', anchor: draft.context.quote ? 'passage' : 'page' }, books);
-      const saved = await post(fallback.path, fallback.body);
-      return { home: 'library', id: saved.item?.id, fallbackFrom: 'scripture' };
+      if (error.status === 403) throw new Error('Scripture notes could not be saved. Your draft is unchanged. Retry, or explicitly choose Reading Library or Journal.');
+      throw error;
     }
   }
   if (request.home === 'lecture') {
-    const saved = await post(request.path, request.body);
+    const saved = await post(request.path, request.body, 'POST', token);
     // A note that names a verse also sits beside that verse.
     const verse = draft.alsoVerse && parseReference(draft.alsoVerse, books);
     let beside = false;
-    if (verse?.verse) beside = await post('/api/scripture/notes/append', { book: verse.book, chapter: verse.chapter, verse: verse.verse, content: request.body.text, label: 'From a talk' }).then(() => true, () => false);
+    if (verse?.verse) beside = await post('/api/scripture/notes/append', { book: verse.book, chapter: verse.chapter, verse: verse.verse, content: request.body.text, label: 'From a talk' }, 'POST', token).then(() => true, () => false);
     return { home: 'lecture', id: saved.notes?.[0]?.id, beside };
   }
-  const saved = await post(request.path, request.body);
-  if (draft.memorize && draft.context?.reference) await memorize(draft.context.reference).catch(() => {});
+  const saved = await post(request.path, request.body, 'POST', token);
+  if (draft.memorize && draft.context?.reference) await memorize(draft.context.reference, token).catch(() => {});
   return { home: 'library', id: saved.item?.id };
 }
 
-async function memorize(reference) {
+async function memorize(reference, token = null) {
   const data = await passage(reference), books = await localBooks();
   const book = books.find(candidate => candidate.number === data.anchor.book);
   if (!book) throw new Error('Unknown passage.');
-  return post('/api/memorize', { ref_book_slug: book.slug, ref_chapter: data.anchor.chapter, ref_verse_start: data.verses[0].verse, ref_verse_end: data.verses.at(-1).verse, text: data.verses.map(v => v.text).join(' ').slice(0, 8000), translation: 'WEB' });
+  return post('/api/memorize', { ref_book_slug: book.slug, ref_chapter: data.anchor.chapter, ref_verse_start: data.verses[0].verse, ref_verse_end: data.verses.at(-1).verse, text: data.verses.map(v => v.text).join(' ').slice(0, 8000), translation: 'WEB' }, 'POST', token);
 }
 
 async function addLine(note, line) {
@@ -442,26 +449,40 @@ async function saveJournal(entry) {
 // Inner Mappings live only in feason.com's encrypted browser vault, which the
 // extension cannot open. Points wait here, on this device, until they are
 // placed by hand on the mapping.
-async function queueMappingPoint(draft) {
-  const point = mappingPoint(draft);
-  const { feasonMappingQueue = [] } = await chrome.storage.local.get('feasonMappingQueue');
-  const queue = [...feasonMappingQueue, point].slice(-50);
-  await chrome.storage.local.set({ feasonMappingQueue: queue });
+async function currentAccount() {
+  const { feasonAuthToken: token } = await chrome.storage.local.get('feasonAuthToken');
+  if (!token) throw Object.assign(new Error(errorMessage(401)), { status: 401 });
+  return ensureAccount(token);
+}
+async function mappingQueue(action, draft, id) {
+  const owner = await currentAccount(), generation = authGeneration;
+  const { feasonMappingQueue: stored } = await chrome.storage.session.get('feasonMappingQueue');
+  if (generation !== authGeneration) throw new Error('Account changed.');
+  let queue = stored?.owner === owner ? stored.points : [];
+  if (action === 'list') return queue;
+  const point = action === 'add' ? mappingPoint(draft) : null;
+  queue = point ? [...queue, point].slice(-50) : queue.filter(entry => entry.id !== id);
+  await chrome.storage.session.set({ feasonMappingQueue: { owner, points: queue } });
   return { point, waiting: queue.length };
 }
 
-async function seekVideo(seconds) {
+async function videoState(videoId, action, seconds) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!Number.isInteger(tab?.id) || !youtubeId(tab.url)) throw new Error('Open the talk to return to that moment.');
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (time) => { const video = document.querySelector('video'); if (video) video.currentTime = time; }, args: [Math.max(0, Math.min(86400, seconds))] });
-  return true;
-}
-
-async function pauseVideo() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!Number.isInteger(tab?.id) || !youtubeId(tab.url)) return null;
-  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => { const video = document.querySelector('video'); if (!video) return null; video.pause(); return Math.floor(video.currentTime); } });
-  return Number.isInteger(result?.result) ? result.result : null;
+  if (!Number.isInteger(tab?.id) || !videoId || youtubeId(tab.url) !== videoId) throw new Error('Open this talk to return to its moment.');
+  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (id, mode, time) => {
+    const url = new URL(location.href);
+    const current = url.searchParams.get('v') || url.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1];
+    if (current !== id) return null;
+    const video = document.querySelector('video');
+    if (!video || !Number.isFinite(video.currentTime)) return null;
+    if (mode === 'seek') {
+      if (!Number.isFinite(video.duration) || time > video.duration || time < 0) return null;
+      video.currentTime = time;
+    } else if (mode === 'pause') video.pause();
+    return { seconds: Math.floor(video.currentTime), duration: Number.isFinite(video.duration) ? Math.floor(video.duration) : null };
+  }, args: [videoId, action, seconds ?? null] });
+  if (!result?.result || !Number.isInteger(result.result.seconds)) throw new Error('The moment is unavailable. Open the talk and try again.');
+  return result.result;
 }
 
 // Restrict commands to our own composer. No content script or external page
@@ -539,15 +560,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message?.type === 'feason:journal-save') {
     task = saveJournal(message.entry).then(data => ({ ok: true, data }));
   } else if (message?.type === 'feason:mapping-queue') {
-    task = queueMappingPoint(message.draft || {}).then(data => ({ ok: true, data }));
+    task = mappingQueue('add', message.draft || {}).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:mapping-list') {
+    task = mappingQueue('list').then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:mapping-remove') {
+    task = mappingQueue('remove', null, message.id).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:account') {
+    task = currentAccount().then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:offline-passage') {
+    task = offline.find(String(message.reference || '').slice(0,120)).then(data => ({ ok: true, data }));
+  } else if (message?.type === 'feason:video-state') {
+    task = videoState(message.videoId, 'read').then(data => ({ ok: true, data }));
   } else if (message?.type === 'feason:feasy-agree' && typeof message.version === 'string') {
-    task = chrome.storage.local.set({ feasyPermission: message.version.slice(0, 80) }).then(() => ({ ok: true }));
+    task = (async () => {
+      const owner = await currentAccount();
+      const { feasonChatState: chat } = await chrome.storage.session.get('feasonChatState');
+      if (!chat?.needsPermission || chat.version !== message.version) throw new Error('Review Feasy’s current permission request first.');
+      await chrome.storage.local.set({ feasyPermission: { owner, version: message.version.slice(0, 80) } });
+      return { ok: true };
+    })();
   } else if (message?.type === 'feason:seek-video' && Number.isInteger(message.seconds)) {
-    task = seekVideo(message.seconds).then(data => ({ ok: true, data }));
+    task = videoState(message.videoId, 'seek', message.seconds).then(data => ({ ok: true, data }));
   } else if (message?.type === 'feason:journal-list') {
     task = jsonApi('/api/journal').then(data => ({ ok: true, data: (Array.isArray(data) ? data : []).slice(0, 100) }));
   } else if (message?.type === 'feason:video-pause') {
-    task = pauseVideo().then(data => ({ ok: true, data }));
+    task = videoState(message.videoId, 'pause').then(data => data.seconds).then(data => ({ ok: true, data }));
   } else if (message?.type === 'feason:open-panel') {
     task = chrome.windows.getCurrent().then(window => chrome.sidePanel.open({ windowId: window.id })).then(() => ({ ok: true }));
   } else if (message?.type === 'feason:sign-in') {
@@ -562,7 +599,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chatController?.abort();
       await chrome.storage.local.remove(['feasonAuthToken', 'feasonDraftOwner']);
       await chrome.storage.session.remove(privateSessionKeys);
-      await chrome.storage.local.remove(['feasonMappingQueue', 'feasonPonder', 'feasyPermission']);
+      await chrome.storage.local.remove(['feasonMappingQueue', 'feasonPonder', 'feasonRooms', 'feasyPermission']);
       await chrome.storage.local.remove('feasonPlayback');
       return { ok: true };
     })();

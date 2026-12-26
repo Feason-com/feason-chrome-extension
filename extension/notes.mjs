@@ -104,6 +104,7 @@ export function notePayload(draft, books) {
   if (draft.home === 'lecture') {
     const videoId = youtubeId(context.url);
     if (!videoId) throw new Error('Lecture notes need a YouTube talk.');
+    if (!Number.isFinite(context.mediaSeconds) || context.mediaSeconds < 0 || context.mediaSeconds > 86400) throw new Error('Capture a real moment in the talk before saving.');
     if (!text) throw new Error('Write what is worth keeping from this moment.');
     return { home: 'lecture', path: '/api/lecture-notes', body: { videoId, videoTitle: String(context.title || '').slice(0, 300), t: Math.max(0, Math.floor(context.mediaSeconds || 0)), text: text.slice(0, 5000) } };
   }
