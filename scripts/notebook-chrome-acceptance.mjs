@@ -125,6 +125,22 @@ await page.getByText('Synthetic answer.',{exact:true}).waitFor();
 const consent=await page.evaluate(()=>chrome.storage.local.get('feasyPermission'));
 if(consent.feasyPermission?.owner!=='synthetic-account') throw Error('Consent not account-bound');
 console.log('Explicit consent and synthetic answer passed');
+// Open a second actual extension surface and hold its second A credential
+// digest, then change account while startup A is suspended.
+const racing = await context.newPage();
+await racing.addInitScript(() => {
+  const original = crypto.subtle.digest.bind(crypto.subtle);
+  let aDigests=0;
+  crypto.subtle.digest=async (algorithm, bytes) => {
+    if(new TextDecoder().decode(bytes)==='synthetic-token' && ++aDigests===2) {
+      window.__heldAStartup=true;
+      await new Promise(resolve=>window.__releaseAStartup=resolve);
+    }
+    return original(algorithm,bytes);
+  };
+});
+await racing.goto('chrome-extension://'+id+'/app.html?surface=tab');
+await racing.waitForFunction(()=>window.__heldAStartup===true);
 const oldBinding = await page.evaluate(async()=> (await chrome.runtime.sendMessage({type:'feason:account'})).data);
 await page.evaluate(async oldBinding=>{
  await chrome.storage.local.set({feasonAuthToken:'second-synthetic-token'});
@@ -137,9 +153,23 @@ await page.evaluate(async oldBinding=>{
  for(const command of commands){const response=await chrome.runtime.sendMessage({...command,binding:oldBinding}); if(response.ok!==false||response.code!=='ACCOUNT_CHANGED') throw Error('Stale command accepted: '+command.type);}
 },oldBinding);
 console.log('Actual stale envelope rejected across token switch');
+await racing.getByRole('button',{name:'Rooms'}).waitFor();
+await racing.getByRole('button',{name:'Rooms'}).click();
+await racing.getByRole('textbox',{name:'Room name'}).waitFor();
+await racing.getByRole('textbox',{name:'Room name'}).fill('B-only test room');
+await racing.getByRole('button',{name:'New room'}).click();
+await racing.getByRole('button',{name:'B-only test room'}).waitFor();
+await racing.evaluate(()=>window.__releaseAStartup());
+await racing.waitForTimeout(150);
+if(await racing.getByRole('button',{name:'Hope · sample room'}).count()) throw Error('A private room resurrected after B startup');
+await racing.getByRole('button',{name:'B-only test room'}).waitFor();
+console.log('Delayed account-A digest cannot overwrite B rooms in actual Chrome');
+await racing.getByRole('button',{name:'Remove',exact:true}).click();
+await racing.getByRole('button',{name:'B-only test room'}).waitFor({state:'detached'});
+await racing.close();
 await page.getByRole('button',{name:'Export notes'}).waitFor();
 const after=await page.evaluate(async()=>({local:await chrome.storage.local.get(['feasonRooms','feasonDraftOwner','feasyPermission','feasonPonder']),session:await chrome.storage.session.get(['feasonMappingQueue','feasonChatState'])}));
-if(after.local.feasonDraftOwner!=='second-synthetic-account' || after.local.feasonRooms || after.local.feasyPermission || after.local.feasonPonder || after.session.feasonMappingQueue || after.session.feasonChatState) throw Error('Private account state survived a switch');
+if(after.local.feasonDraftOwner!=='second-synthetic-account' || (after.local.feasonRooms && (after.local.feasonRooms.owner !== 'second-synthetic-account' || after.local.feasonRooms.value.length !== 0)) || after.local.feasyPermission || after.local.feasonPonder || after.session.feasonMappingQueue || after.session.feasonChatState) throw Error('Private account state survived a switch');
 await page.getByRole('button',{name:'Settings'}).click();
 await page.getByRole('button',{name:'Sign out'}).click();
 await page.getByRole('button',{name:'Sign in to Feason'}).waitFor();

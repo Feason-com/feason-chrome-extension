@@ -632,19 +632,21 @@ function journalView() {
 }
 
 function mappingView() {
+  const generation = epoch, binding = getAccountBinding();
   const draft = state.draft || { text: '', kind: 'question', context: {} };
   const title = h('input.field', { maxLength: 120, value: (draft.text.split(/(?<=[.?!])\s/).at(-1) || '').slice(0, 120), style: 'font:500 17px var(--display)', 'aria-label': 'Point title' });
   const kinds = h('div.chips'), list = h('div.section'), message = status('');
   const drawKinds = () => replace(kinds, ['action', 'reflection', 'question'].map(kind => h(`button.chip.kind-${kind}`, { type: 'button', 'aria-pressed': String(draft.kind === kind), text: KIND_LABELS[kind], onclick: () => { draft.kind = kind; drawKinds(); } })));
   const drawQueue = async () => {
-    const queue = await guard(() => send('feason:mapping-list'), text => { message.textContent = text; }) || [];
+    const queue = await guard(() => send('feason:mapping-list', {}, binding), text => { message.textContent = text; });
+    if (!queue || !startupIsCurrent(generation, binding)) return;
     replace(list, queue.length ? h('h2.label', { text: 'Temporary points to place · ' + queue.length }) : null, queue.map(point => h('div.card', {}, h('div.row', {}, kindChip(point.kind), h('strong', { text: point.title })),
       h('p.note-text', { text: point.detail }),
-      h('div.chips', {}, ...[['Copy title', point.title], ['Copy detail', point.detail]].map(([label, contents]) => h('button.btn.small.ghost', { type: 'button', text: label, onclick: async () => { try { await navigator.clipboard.writeText(contents); message.textContent = 'Copied. Paste into the chosen mapping yourself.'; } catch { message.textContent = 'Copy was unavailable. Select the text here to copy it.'; } } })),
-        h('button.text-btn', { type: 'button', text: 'Placed / remove', onclick: async () => { if (await guard(() => send('feason:mapping-remove', { id: point.id }))) drawQueue(); } })))));
+      h('div.chips', {}, ...[['Copy title', point.title], ['Copy detail', point.detail]].map(([label, contents]) => h('button.btn.small.ghost', { type: 'button', text: label, onclick: async () => { try { if (!await verifyStartup(generation, binding) || !startupIsCurrent(generation, binding)) return; await navigator.clipboard.writeText(contents); if (startupIsCurrent(generation, binding)) message.textContent = 'Copied. Paste into the chosen mapping yourself.'; } catch { if (startupIsCurrent(generation, binding)) message.textContent = 'Copy was unavailable. Select the text here to copy it.'; } } })),
+        h('button.text-btn', { type: 'button', text: 'Placed / remove', onclick: async () => { if (await guard(() => send('feason:mapping-remove', { id: point.id }, binding))) drawQueue(); } })))));
   };
   drawKinds(); void drawQueue();
-  const keep = async () => { const saved = await guard(() => send('feason:mapping-queue', { draft: { ...draft, title: title.value } }), text => { message.textContent = text; }); if (saved) { message.textContent = 'Kept for your mapping.'; state.draft = null; drawQueue(); } };
+  const keep = async () => { const saved = await guard(() => send('feason:mapping-queue', { draft: { ...draft, title: title.value } }, binding), text => { message.textContent = text; }); if (saved) { message.textContent = 'Kept for your mapping.'; state.draft = null; drawQueue(); } };
   return [h('header.sub-head', {}, h('button.back', { type: 'button', text: '← Note', onclick: () => open(surface === 'tab' ? 'notebook' : 'page') }), h('h1', { text: 'Place on a mapping', style: 'font-size:21px' }), h('span')),
     h('div.view', {},
       draft.text ? h('div.card', {}, h('p.note-text', { text: draft.text }), h('span.meta', { text: 'Your note becomes the point’s detail' })) : null,
@@ -785,19 +787,21 @@ function downloadsView() {
         h('button.btn.small.ghost', { type: 'button', text: 'Remove download', onclick: async () => { stopAudio(); if (await guard(() => send('feason:download-remove', { key: item.key }))) openDownloads(); } })))) : h('p.empty', { text: 'No saved chapters yet. Search Scripture while connected to download one.' }), controls, message);
 }
 function exportView() {
+  const generation = epoch, binding = getAccountBinding();
   const notes = state.exportNotes || [];
   const include = h('input', { type: 'checkbox' }), discussion = h('input', { type: 'checkbox' });
   const preview = h('pre.export-preview');
   const build = () => studyMarkdown(notes.map(note => ({ kind: note.raw?.kind || 'page', title: note.title || note.reference || 'Saved note', url: note.url ? sourceHref({ url: note.url, mediaSeconds: note.seconds }) : '', reference: note.reference, quote: note.quote, note: note.text })), include.checked, discussion.checked);
-  const refresh = () => { preview.textContent = build(); };
+  const refresh = () => { if (startupIsCurrent(generation, binding)) preview.textContent = build(); };
   include.addEventListener('change', refresh); discussion.addEventListener('change', refresh); refresh();
   return h('div.view.export-view', {}, h('button.back.no-print', { type: 'button', text: '← Notebook', onclick: () => go('notebook') }),
     h('h1.display.no-print', { text: 'Export study sheet' }), h('p.meta.no-print', { text: 'Preview the selected notes. Private note text is excluded unless you choose to include it. Journal and mappings are never exported here.' }),
     h('label.check.no-print', {}, include, 'Include my private note text'), h('label.check.no-print', {}, discussion, 'Add discussion prompts'),
-    h('div.chips.no-print', {}, h('button.btn', { type: 'button', text: 'Download Markdown', onclick: () => {
+    h('div.chips.no-print', {}, h('button.btn', { type: 'button', text: 'Download Markdown', onclick: async () => {
+      if (!await verifyStartup(generation, binding) || !startupIsCurrent(generation, binding)) return;
       const url = URL.createObjectURL(new Blob([build()], { type: 'text/markdown;charset=utf-8' }));
       const anchor = h('a', { href: url, download: 'feason-study-sheet.md' }); document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
-    } }), h('button.btn.ghost', { type: 'button', text: 'Print / Save PDF', onclick: () => window.print() })), preview);
+    } }), h('button.btn.ghost', { type: 'button', text: 'Print / Save PDF', onclick: async () => { if (await verifyStartup(generation, binding) && startupIsCurrent(generation, binding)) window.print(); } })), preview);
 }
 
 // ---------- Settings ----------
@@ -858,30 +862,50 @@ document.addEventListener('keydown', event => {
 chrome.tabs?.onActivated?.addListener(() => { if (surface === 'sidepanel' && state.view === 'page') void loadPage(); });
 chrome.tabs?.onUpdated?.addListener((id, change, tab) => { if (surface === 'sidepanel' && state.view === 'page' && change.status === 'complete' && tab.active) void loadPage(); });
 
+// Check again *after* every asynchronous credential digest or response, not
+// just before the await. A prior startup cannot paint data into a newer one.
+function startupIsCurrent(generation, binding) {
+  const active = getAccountBinding();
+  if (!binding) return false;
+  return generation === epoch && active?.credential === binding.credential && active?.owner === binding.owner;
+}
+async function verifyStartup(generation, binding, requireActiveBinding = true) {
+  const { feasonAuthToken } = await chrome.storage.local.get('feasonAuthToken');
+  const digest = await credentialBinding(feasonAuthToken);
+  return digest === binding.credential && generation === epoch && (!requireActiveBinding || startupIsCurrent(generation, binding));
+}
 async function start() {
   const generation = epoch;
   const binding = await guard(() => send('feason:account'));
-  if (!binding || generation !== epoch) { render(); return; }
-  const { feasonAuthToken } = await chrome.storage.local.get('feasonAuthToken');
-  if (await credentialBinding(feasonAuthToken) !== binding.credential || generation !== epoch) return;
+  if (!binding || generation !== epoch) return;
+  if (!await verifyStartup(generation, binding, false) || generation !== epoch) return;
   setAccountBinding(binding);
   const owned = await guard(() => send('feason:surface-state', {}, binding));
-  if (!owned || generation !== epoch) return;
+  if (!owned || !startupIsCurrent(generation, binding)) return;
   const { session, local } = owned;
-  state.books = await fetch(chrome.runtime.getURL('books.json')).then(response => response.json()).catch(() => []);
-  const current = await chrome.storage.local.get('feasonAuthToken');
-  if (generation !== epoch || await credentialBinding(current.feasonAuthToken) !== binding.credential) return;
+  const books = await fetch(chrome.runtime.getURL('books.json')).then(response => response.json()).catch(() => []);
+  if (!startupIsCurrent(generation, binding)) return;
+  // Popup context is collected only for this initiating binding. Even if
+  // the service worker succeeds, another account may have reset this UI
+  // while Chrome was returning the context.
+  const context = surface === 'popup'
+    ? await send('feason:context', { read: true }, binding).catch(() => ({})) : null;
+  if (!startupIsCurrent(generation, binding)) return;
+  if (!await verifyStartup(generation, binding) || !startupIsCurrent(generation, binding)) return;
+  state.books = books;
   state.ponder = { date: '', done: [], dismissed: [], ...(local.feasonPonder || {}) };
   state.rooms = Array.isArray(local.feasonRooms) ? local.feasonRooms : [];
   state.chat = session.feasonChatState || null;
   state.signedIn = true;
-  if (surface === 'popup') { const context = await send('feason:context', { read: true }).catch(() => ({})); if (generation !== epoch) return; state.context = { ...state.context, ...context }; state.draft = null; return render(); }
+  if (surface === 'popup') { state.context = { ...state.context, ...context }; state.draft = null; return render(); }
   if (session.feasonSelection) return applyRoute(session.feasonSelection);
   return open(state.view);
 }
 
 (async () => {
+  const generation = epoch;
   const { feasonAuthToken } = await chrome.storage.local.get('feasonAuthToken');
+  if (generation !== epoch) return;
   render();
   if (feasonAuthToken) await start();
 })().catch(() => { state.status = 'Couldn’t open Feason. Reload the extension and try again.'; render(); });

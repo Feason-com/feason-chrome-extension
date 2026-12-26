@@ -12,7 +12,13 @@ export function h(tag, props = {}, ...children) {
     if (key === 'class') node.className = `${node.className} ${value}`.trim();
     else if (key === 'text') node.textContent = value;
     else if (key === 'dataset') Object.assign(node.dataset, value);
-    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
+    else if (key.startsWith('on') && typeof value === 'function') {
+      // A detached old-account control must not invoke a new account's binding.
+      const initiatingBinding = accountBinding;
+      node.addEventListener(key.slice(2), event => {
+        if (initiatingBinding === accountBinding) value.call(node, event);
+      });
+    }
     else if (key in node && !['list', 'form', 'type'].includes(key)) node[key] = value;
     else node.setAttribute(key, value === true ? '' : String(value));
   }
