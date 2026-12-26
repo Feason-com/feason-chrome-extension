@@ -45,19 +45,19 @@ if (!outputPath.endsWith('.zip')) {
 
 const packageDirectory = mkdtempSync(join(tmpdir(), 'feason-chrome-extension-'));
 const files = [
+  'app.html',
+  'app.mjs',
   'auth.mjs',
   'background.mjs',
   'books.json',
-  'companion.mjs',
-  'library.mjs',
-  'print.html',
-  'print.css',
-  'print.mjs',
+  'feason.css',
   'feason-logo.png',
-  'popup.css',
-  'popup.html',
-  'popup.mjs',
+  'journal.mjs',
+  'library.mjs',
+  'notes.mjs',
+  'pen.mjs',
   'shared.mjs',
+  'ui.mjs',
 ];
 
 try {

@@ -1,6 +1,6 @@
 # Feason Chrome extension
 
-Source for **Feason — Study & Share**, a dependency-free Manifest V3 companion for Scripture lookup, Feasy with citations, a private reading inbox, biblical word study, and thoughtful Gleams beside any page.
+Source for **Feason — Study & Share**, a dependency-free Manifest V3 notebook for Scripture, verse and sermon notes, topical Rooms, Ponder, offline chapters, study-sheet export and intentional Gleams beside any page.
 
 ## Source of truth
 
@@ -20,7 +20,7 @@ Automatically attached Gleam links show the public destination before posting. T
 2. Enable **Developer mode**.
 3. Choose **Load unpacked** and select the `extension/` directory.
 
-Use Node 24 or later. Run the synthetic unit, popup/worker lifecycle, and release-package tests with:
+Use Node 24 or later. Run the synthetic unit, worker and release-package tests with:
 
 ```sh
 npm ci
@@ -30,10 +30,10 @@ npm test
 Package the self-contained extension with:
 
 ```sh
-npm run extension:package -- /tmp/feason-extension-1.4.1.zip
+npm run extension:package -- /tmp/feason-extension-2.0.0.zip
 ```
 
-An explicit reviewed-main workflow dispatch submits a release to the Chrome Web Store; see `docs/chrome-web-store-release.md`. Version history is in `CHANGELOG.md`. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
+An explicit reviewed-main workflow dispatch submits a release to the Chrome Web Store; see `docs/chrome-web-store-release.md`. An optional isolated Chrome for Testing acceptance is described in the extension README. Version history is in `CHANGELOG.md`. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
 
 ## Security
 

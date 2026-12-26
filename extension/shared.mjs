@@ -153,3 +153,12 @@ export function errorMessage(status, payload) {
   if (status === 429) return 'Posting too quickly. Please wait a moment.';
   return 'Couldn’t post your gleam. Please try again.';
 }
+
+// A non-secret, credential-specific binding for extension surfaces. A worker
+// validates it against the current credential and verified account before any
+// private operation; the raw bearer token is never included in a UI message.
+export async function credentialBinding(token) {
+  if (typeof token !== 'string' || !token) return '';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}

@@ -260,7 +260,7 @@ export function libraryPayload(item) {
     "mediaSeconds",
   ];
   return Object.fromEntries(
-    keys.filter((k) => item && Object.hasOwn(item, k)).map((k) => [k, item[k]]),
+    keys.filter((k) => item && Object.hasOwn(item, k)).map((k) => [k, k === 'url' ? sourcePageUrl(item[k]) : item[k]]),
   );
 }
 
@@ -291,10 +291,10 @@ export function sourcePageUrl(value) {
   const url = new URL(safe), host = url.hostname;
   const id = host === 'youtu.be' ? url.pathname.slice(1) : ['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(host) ? url.searchParams.get('v') || /^\/(?:shorts|live)\/([^/]+)/.exec(url.pathname)?.[1] : null;
   if (id && /^[\w-]{11}$/.test(id)) return `https://www.youtube.com/watch?v=${id}`;
-  url.hash = ''; return url.toString();
+  url.hash = ''; url.search = ''; return url.toString();
 }
 export function sourceHref(item) {
-  const safe = safeWebUrl(item.url);
+  const safe = sourcePageUrl(item.url);
   if (!safe) return '';
   const url = new URL(safe);
   if (item.mediaSeconds != null && sourcePageUrl(safe).startsWith('https://www.youtube.com/watch?v=')) {
