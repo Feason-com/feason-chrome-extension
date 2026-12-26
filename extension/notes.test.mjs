@@ -33,8 +33,8 @@ describe('a note takes the shape of what it is written on', () => {
   it('writes each home with its own bounded contract', () => {
     const quote = 'Hope is not a mood we wait for.';
     const library = notePayload({ home: 'library', anchor: 'passage', kind: 'question', text: ' What if? ', context: { ...page, quote, locator: { exact: quote, prefix: 'a', suffix: 'b' }, reference: 'Romans 5:3–5' } }, books);
-    expect(library).toEqual({ home: 'library', path: '/api/reading-inbox', body: { kind: 'page', url: 'https://example.com/essay?utm=1', title: page.title, note: 'What if?', tags: ['question', 'ponder'], quote, locator: { exact: quote, prefix: 'a', suffix: 'b' }, reference: 'Romans 5:3–5' } });
-    expect(notePayload({ home: 'library', anchor: 'page', text: '', ponder: false, context: page }, books).body).toEqual({ kind: 'page', url: 'https://example.com/essay?utm=1', title: page.title, note: '', tags: [] });
+    expect(library).toEqual({ home: 'library', path: '/api/reading-inbox', body: { kind: 'page', url: 'https://example.com/essay', title: page.title, note: 'What if?', tags: ['question', 'ponder'], quote, locator: { exact: quote, prefix: 'a', suffix: 'b' }, reference: 'Romans 5:3–5' } });
+    expect(notePayload({ home: 'library', anchor: 'page', text: '', ponder: false, context: page }, books).body).toEqual({ kind: 'page', url: 'https://example.com/essay', title: page.title, note: '', tags: [] });
     expect(notePayload({ home: 'scripture', text: 'Set, not gripped.', context: { reference: 'Hebrews 6:19' } }, books).body).toEqual({ book: 58, chapter: 6, verse: 19, content: 'Set, not gripped.', label: 'From Chrome' });
     expect(notePayload({ home: 'lecture', text: 'Promise, oath, anchor.', context: { url: 'https://youtu.be/abcdefghijk', title: 'An anchor', mediaSeconds: 252.9 } }, books).body).toEqual({ videoId: 'abcdefghijk', videoTitle: 'An anchor', t: 252, text: 'Promise, oath, anchor.' });
     expect(() => notePayload({ home: 'scripture', text: 'x', context: { reference: 'Hebrews 6' } }, books)).toThrow(/single verse/);

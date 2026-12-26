@@ -8,8 +8,7 @@ or new permissions.
   selected text, a Scripture verse or a captured YouTube moment. Choose its
   home: your private Reading Library, Scripture notes, Lecture, or encrypted
   Journal. On a talk, marks link to real saved timestamps. Chrome grants page
-  access after explicit invocation; open the talk and invoke Feason if capture
-  is unavailable.
+  access after explicit invocation. In the side panel, choose **Find notes and scan this page** to look up its notes; passive tab changes do not scan or transmit page URLs. Source links omit query strings and fragments except the validated YouTube video identifier. Invoke Feason on the talk if capture is unavailable.
 - **Notebook:** notes from Scripture, Lecture and Reading Library in one view.
   Filter, reopen a note, add a line, or export the current view as Markdown or
   Print / Save PDF. Preview first: source titles, excerpts and links are
@@ -51,8 +50,7 @@ For local development use Chrome 116+, open `chrome://extensions`, enable
 Developer mode, then Load unpacked and select this `extension/` directory.
 The public key in the manifest fixes the extension ID and contains no private
 credential. Only the supported Feason authorization flow supplies a token.
-Sign-out and expired credentials clear the local credential; private session
-context is isolated by verified account identity.
+Sign-out and expired credentials clear the local credential; each surface and private request is bound to its own verified account and credential. Same-account reauthentication can restore an owned Gleam draft or receipt; another account cannot read or reuse it.
 
 ## Verify
 

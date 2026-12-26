@@ -1,8 +1,8 @@
 // One document for three surfaces: the toolbar popup (a note, ready to
 // type), the side panel (This page · Notebook · Rooms · Ponder, Seek on top)
 // and the notebook in a full tab.
-import { h, replace, icon, send, marked, hostOf, clockTime, relativeDay } from './ui.mjs';
-import { FEASON_ORIGIN, CATEGORIES, categoryDetails, categoryLimit, gleamPayload, publicGleamSource, textLimitWithSource, draftFromContext, imageData } from './shared.mjs';
+import { h, replace, icon, send, setAccountBinding, getAccountBinding, marked, hostOf, clockTime, relativeDay } from './ui.mjs';
+import { FEASON_ORIGIN, CATEGORIES, categoryDetails, categoryLimit, gleamPayload, publicGleamSource, textLimitWithSource, draftFromContext, imageData, credentialBinding } from './shared.mjs';
 import { videoTimestamp, sourceHref, checkRecall, CACHE_NAME, studyMarkdown } from './library.mjs';
 import {
   KINDS, KIND_LABELS, HOMES, MARK_LABELS, FILTERS, suggestKind, noticed, anchorChoices, defaultAnchor, homesFor, homeReason,
@@ -46,7 +46,7 @@ async function guard(task, onError) {
   try { const result = await task(); return generation === epoch ? result : undefined; }
   catch (error) {
     if (generation !== epoch) return undefined;
-    if (error.status === 401) { state.signedIn = false; render(); return undefined; }
+    if (error.status === 401 || error.code === 'ACCOUNT_CHANGED') { setAccountBinding(null); state.signedIn = false; render(); return undefined; }
     if (onError) onError(error.message); else { state.status = error.message; render(); }
     return undefined;
   }
@@ -105,7 +105,7 @@ async function open(view) {
 function signInView() {
   const button = h('button.btn.tall', { type: 'button', text: 'Sign in to Feason', onclick: async () => {
     button.disabled = true;
-    const result = await chrome.runtime.sendMessage({ type: 'feason:sign-in' }).catch(() => null);
+    const result = await send('feason:sign-in').catch(() => null);
     if (!result?.ok) { button.disabled = false; message.textContent = result?.error || 'Sign-in did not finish. Try again.'; }
   } });
   const message = status(state.status, true);
@@ -115,15 +115,22 @@ function signInView() {
 
 // ---------- Loading ----------
 
-async function loadPage() {
-  const generation = epoch;
-  const context = await guard(() => send('feason:context'));
+async function loadPage(explicit = false) {
+  const generation = epoch, binding = getAccountBinding();
+  const context = await guard(() => send('feason:context', { read: explicit, pen: explicit }, binding));
   if (!context || generation !== epoch) return;
   state.context = context;
-  const here = await guard(() => send('feason:here', { url: context.url }));
+  state.here = { notes: [], video: '', searched: false };
+  if (!explicit || !context.readable) {
+    if (explicit && context.url) state.status = 'Choose Feason from the page toolbar first, then find its notes.';
+    if (!state.book) await loadBook();
+    if (generation === epoch) render();
+    return;
+  }
+  const here = await guard(() => send('feason:here', { url: context.url }, binding));
   if (!here || generation !== epoch) return;
-  state.here = here;
-  const timeline = here.video ? await send('feason:video-state', { videoId: here.video }).catch(() => null) : null;
+  state.here = { ...here, searched: true };
+  const timeline = here.video ? await send('feason:video-state', { videoId: here.video }, binding).catch(() => null) : null;
   if (generation !== epoch) return;
   state.here.timeline = timeline;
   if (!state.book) await loadBook();
@@ -144,7 +151,7 @@ function ponderWaiting() {
 async function ponderDone(id, dismissNote) {
   const fresh = state.ponder.date === today() ? state.ponder : { ...state.ponder, date: today(), done: [] };
   state.ponder = { ...fresh, done: [...fresh.done, id], dismissed: dismissNote ? [...fresh.dismissed, dismissNote].slice(-300) : fresh.dismissed };
-  await chrome.storage.local.set({ feasonPonder: state.ponder });
+  await guard(() => send('feason:local-save', { key: 'feasonPonder', value: state.ponder }));
   render();
 }
 
@@ -165,12 +172,13 @@ async function saveDraft(report) {
   const draft = state.draft;
   if (draft.home === 'journal') { state.carried = draft.text.trim() ? [{ text: draft.text.trim() }] : []; return go('journal', { journalStep: journalSecret ? 'write' : 'unlock' }); }
   if (draft.home === 'mapping') return go('mapping');
-  const alsoVerse = draft.home === 'lecture' ? noticed(draft.text, state.books).references.find(reference => parseReference(reference, state.books)?.verse) : '';
+  const alsoVerse = draft.home === 'lecture' && draft.alsoVerseOptIn ? noticed(draft.text, state.books).references.find(reference => parseReference(reference, state.books)?.verse) : '';
   const saved = await guard(() => send('feason:note-save', { draft: { ...draft, alsoVerse } }), report);
   if (!saved) return undefined;
   state.book = null; state.draft = null;
+  if (saved.secondaryFailed) state.secondaryRetry = { kind: saved.secondaryFailed, reference: saved.secondaryReference, text: draft.text };
   const where = saved.home === 'scripture' ? `Noted beside ${saved.reference}.` : saved.home === 'lecture' ? `Noted in Lecture${saved.beside ? ', and beside the verse' : ''}.` : 'Noted.';
-  return where;
+  return where + (saved.memorized ? ' Added to your memory queue.' : saved.secondaryFailed ? ' Primary note saved; the optional second action did not complete. Check the destination before retrying separately below.' : saved.secondarySkipped ? ' No single Scripture verse was recognized; no second copy was created.' : '');
 }
 
 function quickView() {
@@ -185,13 +193,13 @@ function quickView() {
   const save = async () => {
     message.textContent = 'Saving…';
     const done = await saveDraft(text => { message.textContent = text; message.classList.add('error'); });
-    if (done) { message.textContent = done; setTimeout(() => window.close(), done.length > 12 ? 2200 : 800); }
+    if (done) { message.textContent = done; if (state.secondaryRetry) { go('notebook', { status: done }); void loadBook(); return; } setTimeout(() => window.close(), done.length > 12 ? 2200 : 800); }
   };
   textarea.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void save(); }
     if (event.key === 'Escape') { event.preventDefault(); draft.text = ''; if (draft.home !== 'library') { draft.home = 'library'; draft.anchor = 'page'; } void save(); }
   });
-  const toPanel = async () => { await chrome.storage.session.set({ feasonSelection: { view: 'write', draft: { ...draft, text: textarea.value }, nonce: Date.now() } }); await send('feason:open-panel').catch(() => {}); window.close(); };
+  const toPanel = async () => { await send('feason:session-save', { key: 'feasonSelection', value: { view: 'write', draft: { ...draft, text: textarea.value }, nonce: Date.now() } }); await send('feason:open-panel').catch(() => {}); window.close(); };
   setTimeout(() => textarea.focus(), 0);
   return h('section.quick', {},
     h('div.head', {}, h('h1', { text: 'New note' }), h('span.private', {}, icon('lock', 12, 2), 'Private to you')),
@@ -248,7 +256,8 @@ function writeView() {
       h('section.editor', { 'aria-label': 'Your note' }, textarea, linked),
       kinds, homes,
       h('div.chips', {},
-        context.reference ? h('label.check', {}, h('input', { type: 'checkbox', checked: draft.memorize, onchange: event => { draft.memorize = event.target.checked; } }), 'Memorize this verse') : null,
+        context.reference && ['scripture','library'].includes(draft.home) ? h('label.check', {}, h('input', { type: 'checkbox', checked: draft.memorize, onchange: event => { draft.memorize = event.target.checked; } }), 'Memorize this verse when saving to Scripture or Reading Library') : null,
+        youtubeId(context.url) ? h('label.check', {}, h('input', { type: 'checkbox', checked: draft.alsoVerseOptIn, onchange: event => { draft.alsoVerseOptIn = event.target.checked; } }), 'Also copy to the first Scripture verse mentioned (if saving to Lecture)') : null,
         h('label.check', {}, h('input', { type: 'checkbox', checked: draft.ponder, onchange: event => { draft.ponder = event.target.checked; } }), 'Bring it back in Ponder')),
       message),
     h('footer.foot.meta', {}, icon('lock', 13, 2), 'Private to you. Never posted unless you share it as a Gleam.'),
@@ -300,21 +309,22 @@ function pageView() {
     state.draft = { text, context: draftContext, anchor: talk ? 'moment' : 'page', home: talk ? 'lecture' : 'library', kind: suggestKind(text), ponder: true };
     message.textContent = 'Saving…';
     const done = await saveDraft(error => { message.textContent = error; message.classList.add('error'); });
-    if (done) { await loadPage(); state.status = done; render(); }
+    if (done) { await loadPage(true); state.status = done; render(); }
   };
   return [
     h('div.view', {},
       context.url ? h('section.page-head', {}, h('span.favicon', { text: (context.title || hostOf(context.url) || 'F').trim().charAt(0).toUpperCase() }),
         h('div', { style: 'min-width:0' }, h('p.title', { text: context.title || hostOf(context.url) }),
-          h('span.meta', { text: `${hostOf(context.url)} · ${notes.length ? `${notes.length} note${notes.length === 1 ? '' : 's'} here` : 'no notes here yet'}` })))
+          h('span.meta', { text: `${hostOf(context.url)} · ${notes.length ? `${notes.length} note${notes.length === 1 ? '' : 's'} here` : here.searched ? 'no notes here yet' : 'not searched yet'}` })))
         : h('p.empty', { text: 'Open a page, an article or a talk. Click Feason there and the page attaches itself to your note.' }),
+      context.url ? h('button.btn.small.ghost', { type: 'button', text: 'Find notes and scan this page', onclick: () => loadPage(true) }) : null,
       talk ? h('p.meta', {}, 'Saved to Lecture on Feason · ', h('a', { text: 'Open the room', onclick: () => feason(`/discernment/lecture?v=${here.video}`) })) : null,
       talk ? talkTimeline(here.timeline, notes) : null,
       rows.length ? h('section.from-feason', {}, h('h2.label', { text: 'From your Feason' }), rows.map(([name, text, action, onclick]) => h('button', { type: 'button', onclick }, icon(name, 16, 1.6), h('span', { text }), h('span.go', { text: action })))) : null,
       h('section.section', {},
         h('div.section-head', {}, h('h2.label', { text: `Your notes here · ${notes.length}` }), h('span.meta', { text: talk ? 'in talk order' : 'newest first' })),
         notes.length ? notes.map(note => noteCard(note)) : h('p.empty', { text: context.readable === false && context.url ? 'Click the Feason button on this page to let the pen read your selection and find its verses.' : 'Select a passage and choose Note, or write below. Your words are the note; the page is only its anchor.' })),
-      message),
+      message, retrySecondary()),
     h('form.foot', { onsubmit: quickSave, style: talk ? 'flex-wrap:wrap' : '' },
       talk ? h('label.check', { style: 'width:100%' }, pause, 'Pause while I write') : null,
       h('label.write-bar', {}, icon('pen', 15), input, h('span.key', { text: '↵' })),
@@ -337,8 +347,18 @@ function wallCard(note) {
     !note.text ? h('span.text-btn', { text: 'Why did you keep this? →' }) : null);
 }
 
+function retrySecondary() {
+  const retry = state.secondaryRetry;
+  if (!retry) return null;
+  return h('div.card', {}, h('p', { text: 'Your note was saved. Check the destination before retrying, in case it was completed despite an interrupted response. The optional ' + (retry.kind === 'memorize' ? 'memorization' : 'Scripture copy') + ' did not complete.' }),
+    h('button.btn.small', { type: 'button', text: retry.kind === 'memorize' ? 'Retry memorization only' : 'Retry Scripture copy only', onclick: async () => {
+      const binding = getAccountBinding();
+      const result = await guard(() => retry.kind === 'memorize' ? send('feason:practice-reference', { reference: retry.reference }, binding) : send('feason:note-save', { draft: { home: 'scripture', anchor: 'verse', text: retry.text, context: { reference: retry.reference } } }, binding));
+      if (result) { state.secondaryRetry = null; state.status = 'Optional action completed.'; render(); }
+    } }), h('button.text-btn', { type: 'button', text: 'Dismiss', onclick: () => { state.secondaryRetry = null; render(); } }));
+}
 function notebookView() {
-  if (!state.book) return h('div.view', {}, status('Opening your notebook…'));
+  if (!state.book) return h('div.view', {}, status(state.status || 'Opening your notebook…'), retrySecondary());
   const { notes, unavailable, today: daily } = state.book;
   const room = state.room, filter = FILTERS.find(entry => entry[0] === state.filter) || FILTERS[0];
   const shown = notes.filter(note => (room ? matchesTerms(note, room.terms) : true) && filter[2](note));
@@ -354,7 +374,7 @@ function notebookView() {
       h('button.text-btn', { type: 'button', text: 'All notes', onclick: () => go('notebook', { room: null }) }))) : null,
     h('div.chips', {}, h('button.btn.small.ghost', { type: 'button', text: 'Export notes', onclick: () => go('export', { exportNotes: shown }) })),
     h('div.filters', {}, FILTERS.map(([key, label, test]) => h('button.chip.filter', { type: 'button', 'aria-pressed': String(state.filter === key), text: key === 'kept' ? `${label} · ${notes.filter(test).length}` : label, onclick: () => go('notebook', { filter: key }) }))),
-    state.status ? status(state.status) : null,
+    state.status ? status(state.status) : null, retrySecondary(),
     unavailable.length ? status(`${unavailable.join(' and ')} could not be read just now.`, true) : null,
     surface !== 'tab' ? h('button.text-btn', { type: 'button', text: 'Open your notebook in a full tab ↗', style: 'text-align:left', onclick: () => openUrl(chrome.runtime.getURL('app.html?surface=tab')) }) : null,
     h('div.wall', {}, room || state.filter !== 'all' ? null : head, shown.map(wallCard)),
@@ -403,9 +423,9 @@ function roomsView() {
     event.preventDefault();
     if (!name.value.trim()) return;
     state.rooms = [...state.rooms, { id: crypto.randomUUID(), name: name.value.trim(), terms: parse() }].slice(-40);
-    await chrome.storage.local.set({ feasonRooms: state.rooms }); render();
+    await guard(() => send('feason:local-save', { key: 'feasonRooms', value: state.rooms })); render();
   };
-  const remove = async room => { state.rooms = state.rooms.filter(entry => entry.id !== room.id); await chrome.storage.local.set({ feasonRooms: state.rooms }); render(); };
+  const remove = async room => { state.rooms = state.rooms.filter(entry => entry.id !== room.id); await guard(() => send('feason:local-save', { key: 'feasonRooms', value: state.rooms })); render(); };
   return h('div.view', { style: surface === 'tab' ? 'padding:0;overflow:visible' : '' },
     h('div', {}, h('h1.display', { text: 'Rooms', style: 'font-size:40px' }), h('p.serif', { text: 'A room is a seek you keep. Name it once and it fills itself with every note, verse and page that belongs there.', style: 'font-size:17px;color:var(--ink-3);max-width:560px' })),
     h('div.rooms', {},
@@ -431,9 +451,11 @@ async function runSeek(query) {
 }
 
 async function ask(question, selection = '', agreeVersion = '') {
-  if (agreeVersion && !await guard(() => send('feason:feasy-agree', { version: agreeVersion }))) return;
+  const generation = epoch, binding = getAccountBinding();
+  if (agreeVersion && !await guard(() => send('feason:feasy-agree', { version: agreeVersion }, binding))) return;
+  if (generation !== epoch || !state.signedIn) return;
   state.chat = { status: 'pending', query: question, text: '', passages: [] }; render();
-  chrome.runtime.sendMessage({ type: 'feason:ask', question, selection, threadId: '' }).catch(() => {});
+  void guard(() => send('feason:ask', { question, selection, threadId: '' }, binding));
 }
 
 function feasyBlock() {
@@ -638,23 +660,31 @@ function mappingView() {
 // ---------- Gleam ----------
 
 async function startGleam(source = {}) {
-  const session = await chrome.storage.session.get(['pendingGleamDraft', 'gleamDraft']);
+  const generation = epoch;
+  const owned = await guard(() => send('feason:surface-state'));
+  if (!owned || generation !== epoch) return;
+  const { session } = owned;
   const base = session.pendingGleamDraft || (source.quote || source.url ? draftFromContext({ selectionText: '', pageUrl: source.url }, { title: source.title, url: source.url }) : session.gleamDraft) || draftFromContext({}, { url: state.context.url, title: state.context.title });
-  state.gleam = { body: '', category: 'reflection', attribution: '', sourceUrl: '', sourceTitle: '', anchor: null, anchorLabel: '', fromNote: source.quote || '', ...base };
-  if (session.pendingGleamDraft) await chrome.storage.session.remove(['pendingGleamDraft', 'feasonPostState']);
-  state.postState = null;
-  go('gleam');
+  state.gleam = { clientId: crypto.randomUUID(), body: '', category: 'reflection', attribution: '', sourceUrl: '', sourceTitle: '', anchor: null, anchorLabel: '', fromNote: source.quote || '', ...base };
+  if (session.pendingGleamDraft) { await guard(() => send('feason:session-clear', { key: 'pendingGleamDraft' })); await guard(() => send('feason:session-clear', { key: 'feasonPostState' })); }
+  if (generation !== epoch) return;
+  const fresh = Boolean(session.pendingGleamDraft || source.quote || source.url);
+  state.postState = fresh ? null : session.feasonPostState || null;
+  if (state.postState?.status === 'pending') state.postState = {status:'error',error:'A previous post may still be pending. Check your Gleams on Feason before posting again.'};
+  if (!state.postState?.status || state.postState.status !== 'success') await guard(() => send('feason:session-save', {key:'gleamDraft',value:state.gleam}));
+  if (generation === epoch && state.signedIn) go('gleam');
 }
 
 function gleamView() {
   const draft = state.gleam, post = state.postState;
   if (post?.status === 'success') return h('section.success', {}, h('p.label', { text: 'Shared with the fellowship', style: 'color:var(--eyebrow)' }), h('h1', { text: categoryDetails(post.category).blessing }), h('p.serif', { text: 'A little light, carried further.', style: 'font-size:18px' }),
     h('button.gleam-post', { type: 'button', text: 'View your Gleam', style: 'padding:0 28px', onclick: () => feason(`/gleams/${post.id}`) }),
-    h('button.text-btn', { type: 'button', text: 'Back to your page', onclick: async () => { await chrome.storage.session.remove('feasonPostState'); state.postState = null; open(surface === 'tab' ? 'notebook' : 'page'); } }));
+    h('button.text-btn', { type: 'button', text: 'Back to your page', onclick: async () => { await guard(() => send('feason:session-clear', { key: 'feasonPostState' })); state.postState = null; open(surface === 'tab' ? 'notebook' : 'page'); } }));
   const body = h('textarea', { id: 'gleamBody', value: draft.body, placeholder: categoryDetails(draft.category).placeholder, 'aria-label': 'Gleam text' });
   const count = h('span'), message = status(post?.status === 'error' ? post.error : state.status, post?.status === 'error');
   const postButton = h('button.gleam-post', { type: 'button', text: 'Post to the fellowship' });
-  const persist = () => chrome.storage.session.set({ gleamDraft: { ...draft } });
+  const binding = getAccountBinding();
+  const persist = () => guard(() => send('feason:session-save', { key: 'gleamDraft', value: { ...draft } }, binding));
   const measure = () => {
     const limit = textLimitWithSource(draft.category, publicGleamSource(draft.sourceUrl)), length = draft.body.trim().length;
     count.textContent = `${length.toLocaleString()} / ${categoryLimit(draft.category).toLocaleString()}`; count.className = length > limit ? 'over' : '';
@@ -665,9 +695,12 @@ function gleamView() {
   const preview = h('dialog.preview');
   const submit = async () => {
     preview.close?.(); postButton.disabled = true; message.textContent = 'Posting…';
-    const result = await chrome.runtime.sendMessage({ type: 'feason:post', draft }).catch(() => null);
-    if (result?.status === 401) { state.signedIn = false; return render(); }
-    const { feasonPostState } = await chrome.storage.session.get('feasonPostState');
+    const generation = epoch;
+    const result = await guard(() => send('feason:post', { draft }, binding), text => { message.textContent = text; });
+    if (generation !== epoch || !state.signedIn) return;
+    const owned = await guard(() => send('feason:surface-state'));
+    if (!owned || generation !== epoch) return;
+    const { feasonPostState } = owned.session;
     state.postState = feasonPostState || null; if (result?.ok) state.gleam = { ...draft, body: '' };
     render();
   };
@@ -779,7 +812,7 @@ function settingsView() {
     h('button.btn.ghost', { type: 'button', text: 'Saved offline chapters', onclick: openDownloads }),
     h('button.btn.ghost', { type: 'button', text: 'Change keyboard shortcuts', onclick: () => openUrl('chrome://extensions/shortcuts') }),
     h('button.btn.ghost', { type: 'button', text: 'Share a Gleam', onclick: () => startGleam() }),
-    h('button.btn.ghost', { type: 'button', text: 'Sign out', onclick: async () => { journalSecret = ''; await chrome.runtime.sendMessage({ type: 'feason:sign-out' }).catch(() => {}); state.book = null; } }));
+    h('button.btn.ghost', { type: 'button', text: 'Sign out', onclick: async () => { journalSecret = ''; await guard(() => send('feason:sign-out')); state.book = null; } }));
 }
 
 // ---------- Routes from the worker (menus, shortcuts, the pen, the address bar) ----------
@@ -787,7 +820,9 @@ function settingsView() {
 async function applyRoute(route) {
   if (!route || route.nonce === lastNonce) return;
   lastNonce = route.nonce;
-  await chrome.storage.session.remove('feasonSelection');
+  const generation = epoch;
+  await guard(() => send('feason:session-clear', { key: 'feasonSelection' }));
+  if (generation !== epoch || !state.signedIn) return;
   if (route.view === 'write') {
     if (route.draft) { state.draft = route.draft; return go('write'); }
     return startNote({ url: route.url || state.context.url, title: route.title || state.context.title, quote: route.quote || '', locator: route.locator || null, mediaSeconds: route.mediaSeconds ?? null, reference: route.reference || '', prefer: route.prefer });
@@ -796,6 +831,7 @@ async function applyRoute(route) {
   if (route.view === 'seek') {
     if (route.ask) return go('seek', { seek: { query: '', scope: 'feasy', result: null, sealed: null, ask: true, selection: route.text || '' } });
     await runSeek(route.query);
+    if (generation !== epoch) return;
     if (route.memorize && state.seek.result?.passage) await guard(() => send('feason:practice-add', { card: memorizeCard(state.seek.result.passage) })).then(card => { if (card) { state.status = `${state.seek.result.passage.reference} is in your memory queue.`; render(); } });
     return undefined;
   }
@@ -804,14 +840,16 @@ async function applyRoute(route) {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.feasonAuthToken) {
-    epoch++; stopAudio(); journalSecret = '';
-    Object.assign(state, { signedIn: Boolean(changes.feasonAuthToken.newValue), view: surface === 'popup' ? 'quick' : surface === 'tab' ? 'notebook' : 'page', context: { url: '', title: '', quote: '', references: [], themes: [] }, here: { notes: [], video: '' }, book: null, room: null, rooms: [], draft: null, seek: { query: '', scope: 'all', result: null, sealed: null }, chat: null, ponder: { date: '', done: [], dismissed: [] }, opened: null, carried: [], gleam: null, postState: null, exportNotes: [], status: '' });
-    render(); if (state.signedIn) void start();
+    epoch++; setAccountBinding(null); stopAudio(); journalSecret = '';
+    Object.assign(state, { signedIn: false, view: surface === 'popup' ? 'quick' : surface === 'tab' ? 'notebook' : 'page', context: { url: '', title: '', quote: '', references: [], themes: [] }, here: { notes: [], video: '' }, book: null, room: null, rooms: [], draft: null, seek: { query: '', scope: 'all', result: null, sealed: null }, chat: null, ponder: { date: '', done: [], dismissed: [] }, opened: null, carried: [], gleam: null, postState: null, exportNotes: [], secondaryRetry: null, status: '' });
+    render(); if (changes.feasonAuthToken.newValue) void start();
   }
-  if (area !== 'session') return;
-  if (changes.feasonSelection?.newValue && surface !== 'popup') void applyRoute(changes.feasonSelection.newValue);
-  if (changes.feasonChatState) { state.chat = changes.feasonChatState.newValue || null; if (state.view === 'seek') render(); }
-  if (changes.feasonPostState?.newValue && state.view === 'gleam') { state.postState = changes.feasonPostState.newValue; render(); }
+  if (area !== 'session' || !state.signedIn) return;
+  const owned = entry => entry?.credential === getAccountBinding()?.credential ? entry.value : undefined;
+  const selection = owned(changes.feasonSelection?.newValue);
+  if (selection && surface !== 'popup') void applyRoute(selection);
+  if (changes.feasonChatState) { state.chat = owned(changes.feasonChatState.newValue) || null; if (state.view === 'seek') render(); }
+  if (changes.feasonPostState?.newValue && state.view === 'gleam') { state.postState = owned(changes.feasonPostState.newValue) || null; render(); }
 });
 
 document.addEventListener('keydown', event => {
@@ -822,26 +860,28 @@ chrome.tabs?.onUpdated?.addListener((id, change, tab) => { if (surface === 'side
 
 async function start() {
   const generation = epoch;
-  const owner = await guard(() => send('feason:account'));
-  if (!owner || generation !== epoch) { render(); return; }
-  const [session, local] = await Promise.all([
-    chrome.storage.session.get(['feasonSelection', 'feasonChatState', 'feasonPostState']),
-    chrome.storage.local.get(['feasonPonder', 'feasonRooms']),
-  ]);
-  if (generation !== epoch) return;
+  const binding = await guard(() => send('feason:account'));
+  if (!binding || generation !== epoch) { render(); return; }
+  const { feasonAuthToken } = await chrome.storage.local.get('feasonAuthToken');
+  if (await credentialBinding(feasonAuthToken) !== binding.credential || generation !== epoch) return;
+  setAccountBinding(binding);
+  const owned = await guard(() => send('feason:surface-state', {}, binding));
+  if (!owned || generation !== epoch) return;
+  const { session, local } = owned;
   state.books = await fetch(chrome.runtime.getURL('books.json')).then(response => response.json()).catch(() => []);
-  if (generation !== epoch) return;
+  const current = await chrome.storage.local.get('feasonAuthToken');
+  if (generation !== epoch || await credentialBinding(current.feasonAuthToken) !== binding.credential) return;
   state.ponder = { date: '', done: [], dismissed: [], ...(local.feasonPonder || {}) };
   state.rooms = Array.isArray(local.feasonRooms) ? local.feasonRooms : [];
   state.chat = session.feasonChatState || null;
-  if (surface === 'popup') { const context = await send('feason:context').catch(() => ({})); if (generation !== epoch) return; state.context = { ...state.context, ...context }; state.draft = null; return render(); }
+  state.signedIn = true;
+  if (surface === 'popup') { const context = await send('feason:context', { read: true }).catch(() => ({})); if (generation !== epoch) return; state.context = { ...state.context, ...context }; state.draft = null; return render(); }
   if (session.feasonSelection) return applyRoute(session.feasonSelection);
   return open(state.view);
 }
 
 (async () => {
   const { feasonAuthToken } = await chrome.storage.local.get('feasonAuthToken');
-  state.signedIn = Boolean(feasonAuthToken);
   render();
-  if (state.signedIn) await start();
+  if (feasonAuthToken) await start();
 })().catch(() => { state.status = 'Couldn’t open Feason. Reload the extension and try again.'; render(); });

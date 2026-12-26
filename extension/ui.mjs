@@ -69,11 +69,15 @@ export function icon(name, size = 16, strokeWidth = 1.7) {
   return svg;
 }
 
-// Every private request goes through the worker, which owns the credential.
-export async function send(type, payload = {}) {
-  const result = await chrome.runtime.sendMessage({ type, ...payload });
+// The surface owns only its verified account binding, never a replacement
+// credential fetched on behalf of a stale UI. The worker independently validates it.
+let accountBinding = null;
+export function setAccountBinding(binding) { accountBinding = binding; }
+export function getAccountBinding() { return accountBinding; }
+export async function send(type, payload = {}, binding = accountBinding) {
+  const result = await chrome.runtime.sendMessage({ type, ...payload, binding });
   if (!result || result.ok === false) {
-    throw Object.assign(new Error(result?.error || 'Couldn’t complete that. Try again.'), { status: result?.status });
+    throw Object.assign(new Error(result?.error || 'Couldn’t complete that. Try again.'), { status: result?.status, code: result?.code });
   }
   return 'data' in result ? result.data : result;
 }

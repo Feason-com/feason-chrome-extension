@@ -12,7 +12,7 @@ From a toolbox to a notebook, following the "Read with a pen" design.
 - After Feason is opened on a page, selecting text shows a Note · Ask Feasy · Gleam pill and references get a verse card. There is still no always-on content script and no new permission.
 - Markdown and print study sheets have an explicit private-note opt-in. Public WEB chapters can be downloaded as text or with available Feason narration, then read and played from local storage.
 - Sermon notes have timeline marks and validate the current video and captured time. Missing page access does not invent a timestamp.
-- Scripture note or grade failures preserve the draft or pending review; there is no automatic fallback write to another home.
+- Scripture note or grade failures preserve the draft or pending review; optional second actions have explicit choices and separate retry receipts. Page-note lookup requires an explicit action and a successful active-page capture; source links use canonical URLs without arbitrary query strings. Private actions are bound to the initiating verified account and credential; there is no automatic fallback write to another home.
 - Inner Mappings is an account-bound, temporary manual copy/paste handoff; the website's encrypted vault cannot be accessed by the extension. Rooms are local, not synced. Provider permission is tied to verified account identity. Private state is cleared on account changes.
 - Resource image attachment and preview remain available, with upload only on explicit post.
 

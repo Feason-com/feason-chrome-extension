@@ -33,7 +33,7 @@ await context.route('**/*',async route=>{
  if(path==='/api/reading-inbox') return json({items,nextCursor:null});
  if(path==='/api/scripture/notes/append') return json({ok:true});
  if(path==='/api/scripture/notes') return json(scripture);
- if(path==='/api/lecture-notes') return json(url.searchParams.has('video')?{notes:[lecture]}:{lectures:[{videoId:lecture.videoId,videoTitle:lecture.videoTitle,latest:lecture}]});
+ if(path==='/api/lecture-notes') return json(url.searchParams.has('video')?{notes:[lecture]}:{lectures:[{videoId:lecture.videoId,videoTitle:lecture.videoTitle,latest:lecture.text,count:1,updatedAt:lecture.updatedAt}]});
  if(path==='/api/memorize') return json(due);
  if(path==='/api/memorize/'+cardId) return json({ok:!gradeDenied,error:'Forbidden'},gradeDenied?403:200);
  if(path==='/api/daily-verse') return json({ref:'John 15:5',text:'I am the vine. You are the branches.'});
@@ -125,7 +125,18 @@ await page.getByText('Synthetic answer.',{exact:true}).waitFor();
 const consent=await page.evaluate(()=>chrome.storage.local.get('feasyPermission'));
 if(consent.feasyPermission?.owner!=='synthetic-account') throw Error('Consent not account-bound');
 console.log('Explicit consent and synthetic answer passed');
-await page.evaluate(()=>chrome.storage.local.set({feasonAuthToken:'second-synthetic-token'}));
+const oldBinding = await page.evaluate(async()=> (await chrome.runtime.sendMessage({type:'feason:account'})).data);
+await page.evaluate(async oldBinding=>{
+ await chrome.storage.local.set({feasonAuthToken:'second-synthetic-token'});
+ const commands=[
+ {type:'feason:note-save',draft:{home:'scripture',text:'stale private note',context:{reference:'John 15:5'}}},
+ {type:'feason:journal-save',entry:{encrypted_title:'YQ==.Yg==',encrypted_body:'Yw==.ZA==',salt:'ZQ=='}},
+ {type:'feason:ask',question:'stale private question'},
+ {type:'feason:feasy-agree',version:'synthetic-version'},
+ ];
+ for(const command of commands){const response=await chrome.runtime.sendMessage({...command,binding:oldBinding}); if(response.ok!==false||response.code!=='ACCOUNT_CHANGED') throw Error('Stale command accepted: '+command.type);}
+},oldBinding);
+console.log('Actual stale envelope rejected across token switch');
 await page.getByRole('button',{name:'Export notes'}).waitFor();
 const after=await page.evaluate(async()=>({local:await chrome.storage.local.get(['feasonRooms','feasonDraftOwner','feasyPermission','feasonPonder']),session:await chrome.storage.session.get(['feasonMappingQueue','feasonChatState'])}));
 if(after.local.feasonDraftOwner!=='second-synthetic-account' || after.local.feasonRooms || after.local.feasyPermission || after.local.feasonPonder || after.session.feasonMappingQueue || after.session.feasonChatState) throw Error('Private account state survived a switch');

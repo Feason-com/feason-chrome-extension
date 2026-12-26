@@ -66,7 +66,7 @@ third-party host permission.
 
 ## Privacy disclosure
 
-Page references are identified locally. Only explicit note saves, questions,
+Page references are identified locally after invocation. Tab navigation alone does not send the page URL. The member explicitly chooses the page-note lookup, and source URLs omit query strings and fragments except the validated YouTube video identifier. Only explicit note saves, questions,
 source selections, or posts send their applicable bounded content to Feason.
 Private notes are saved to the signed-in account, not published as Gleams.
 Journal title and body are encrypted locally before saving, and unlocking uses
@@ -75,7 +75,7 @@ data and keys are not read or transmitted. Temporary mapping points can be
 copied by the member into a mapping on the website; no automatic transfer.
 Feasy provider permission, when required, is an explicit account-specific
 choice. Public WEB downloads are stored locally and survive sign-out. Sign-out
-clears credentials and private temporary browser state. Resource images are
+clears credentials and private temporary browser state. Private operations require the initiating surface's verified account and account-specific credential binding. Resource images are
 uploaded only on explicit posting. See Feason’s privacy policy for handling
 of account data; there is no background browsing-history collection.
 
