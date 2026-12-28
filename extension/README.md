@@ -59,7 +59,7 @@ From the source repository, Node 24+:
 ```sh
 npm ci
 npm test
-npm run extension:package -- /tmp/feason-extension-2.0.0.zip
+npm run extension:package -- /tmp/feason-extension-2.0.1.zip
 ```
 
 The optional browser acceptance uses an already installed Playwright package
