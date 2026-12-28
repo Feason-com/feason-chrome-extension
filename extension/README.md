@@ -69,7 +69,13 @@ It is not a live-account or OAuth test:
 
 ```sh
 PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node scripts/notebook-chrome-acceptance.mjs
+PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node scripts/page-scan-chrome-acceptance.mjs
 ```
+
+The page-scan regression loads the packaged MV3 extension and checks reference
+detection and pen injection on an intercepted Feason page (existing host
+permission), denial on an ungranted origin, and no page-body transmission. It
+does not grant `activeTab` on a real third-party page.
 
 See `STORE_LISTING.md` for store review instructions and
 `docs/chrome-web-store-release.md` for the protected release workflow. Never

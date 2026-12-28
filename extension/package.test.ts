@@ -46,3 +46,25 @@ it('ships a self-contained extension with every imported module, image, font, an
     expect(files).not.toMatch(/test\.|STORE_LISTING|node_modules|\.env/);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
+
+it('uses only static imports in the MV3 service worker module graph', () => {
+  const directory = dirname(fileURLToPath(import.meta.url));
+  const manifest = JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8'));
+  const queue = [join(directory, manifest.background.service_worker)];
+  const visited = new Set<string>();
+  while (queue.length) {
+    const file = queue.shift()!;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    const content = readFileSync(file, 'utf8');
+    // Chrome's extension service workers do not support dynamic import.
+    expect(content, `Unsupported dynamic import in ${file}`).not.toMatch(/\bimport\s*\(/);
+    for (const match of content.matchAll(/\bfrom\s+['"](\.[^'"]+)['"]/g)) {
+      queue.push(resolve(dirname(file), match[1]));
+    }
+    for (const match of content.matchAll(/\bimport\s*['"](\.[^'"]+)['"]/g)) {
+      queue.push(resolve(dirname(file), match[1]));
+    }
+  }
+  expect(visited.has(join(directory, 'notes.mjs'))).toBe(true);
+});
