@@ -1,7 +1,7 @@
 import { FEASON_ORIGIN, contextSource, draftFromContext, errorMessage, gleamPayload, studyQuestion, feasyEventLines, imageData, credentialBinding } from './shared.mjs';
 import { createOfflineLibrary, libraryPayload, pageSnapshot, findPageReferences, sourcePageUrl, omniboxDestination, escapeSuggestion } from './library.mjs';
 import { authTokenFromCallback, extensionIdFromRedirect } from './auth.mjs';
-import { notePayload, fromLibrary, fromScripture, fromLecture, youtubeId, classifySeek, parseReference, mappingPoint, sortNotes } from './notes.mjs';
+import { notePayload, fromLibrary, fromScripture, fromLecture, youtubeId, classifySeek, parseReference, mappingPoint, sortNotes, noticed } from './notes.mjs';
 import { pagePen } from './pen.mjs';
 
 const APP_PAGE = 'app.html';
@@ -335,7 +335,6 @@ async function pageContext(withPen, read = false) {
     const page = await activePage('capture', [], tab);
     context.quote = page.locator?.exact || ''; context.locator = page.locator; context.mediaSeconds = page.mediaSeconds; context.readable = true;
     const scan = await activePage('scan', [], tab);
-    const { noticed } = await import('./notes.mjs');
     Object.assign(context, noticed(scan.text, await localBooks()));
     if (withPen) await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: pagePen, args: [context.references.slice(0, 30)] }).catch(() => {});
   } catch { /* Chrome grants page access only after Feason is chosen on that page. */ }

@@ -29,8 +29,9 @@ Compose a reflection, prayer, question, praise, resource or aphorism, attach
 a verse or optional public source, preview, and explicitly post a Gleam.
 Resource images remain local until posting.
 
-The extension does not collect browsing history or automatically scan pages in
-the background. Sign in to your Feason account for private notebooks and sharing.
+The extension does not monitor browsing in the background. It can use the
+current page’s address or selected content when you choose a page-related action,
+such as saving a note. Sign in to your Feason account for private notebooks and sharing.
 
 ## Single purpose
 
@@ -56,7 +57,7 @@ explicitly invoked browser companion.
   page body is not uploaded.
 - `storage`: store the account credential, account-scoped local Rooms and
   practice progress, public offline chapter metadata and temporary session
-  drafts/context. This does not collect browsing history.
+  drafts/context. There is no background browsing-history collection.
 - `https://www.feason.com/*`: connect only to Feason’s account, Scripture,
   reading, notes, practice, journal, Feasy, sharing and authorized chapter
   narration services.
@@ -69,8 +70,10 @@ third-party host permission.
 Page references are identified locally after invocation. Tab navigation alone does not send the page URL. The member explicitly chooses the page-note lookup, and source URLs omit query strings and fragments except the validated YouTube video identifier. Only explicit note saves, questions,
 source selections, or posts send their applicable bounded content to Feason.
 Private notes are saved to the signed-in account, not published as Gleams.
-Journal title and body are encrypted locally before saving, and unlocking uses
-Feason's existing authentication/passphrase verification. Inner Mappings vault
+Journal title and body are encrypted locally before saving. When you unlock
+Journal, the entered account password or journal passphrase is sent to Feason
+over HTTPS to verify it against the existing credential hash. The extension
+does not persist the entered Journal credential. Inner Mappings vault
 data and keys are not read or transmitted. Temporary mapping points can be
 copied by the member into a mapping on the website; no automatic transfer.
 Feasy provider permission, when required, is an explicit account-specific
