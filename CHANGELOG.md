@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.1
+
+- Restore Bible reference detection and selection tools when you open Feason on a page. The Chrome service worker now loads the scanner at startup. No new permissions are required.
+
 ## 2.0.0
 
 From a toolbox to a notebook, following the "Read with a pen" design.

@@ -30,7 +30,7 @@ npm test
 Package the self-contained extension with:
 
 ```sh
-npm run extension:package -- /tmp/feason-extension-2.0.0.zip
+npm run extension:package -- /tmp/feason-extension-2.0.1.zip
 ```
 
 An explicit reviewed-main workflow dispatch submits a release to the Chrome Web Store; see `docs/chrome-web-store-release.md`. An optional isolated Chrome for Testing acceptance is described in the extension README. Version history is in `CHANGELOG.md`. Fonts and their licenses are bundled locally. See `extension/README.md` for installation, packaging, and Chrome Web Store notes.
